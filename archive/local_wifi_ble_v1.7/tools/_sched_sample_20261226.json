@@ -1,0 +1,4 @@
+{
+ "STATUS": "OK STATUS\nNAME=ESP32S3-EPaper PAIR=0\nWIFI=1 SSID=1802 RSSI=-13\nIP=192.168.100.20\nPAGE=课程表 VIEW=1 BUSY=0\nCITY=昆明 KEYSET=1\nTIME=1 LASTFETCH=2967502\nFLASH_KB=16384 HEAP_KB=104\n",
+ "SCHDUMP": "TITLE 四(2)班上学期课程表\nHEAD 节次|一|二|三|四|五\nPERIODS 第一节|第二节|第三节|第四节|午辅|第五节|第六节|第七节\nROWS 8\nROW 0 道德法治|语文|数学|语文|数学\nROW 1 数学|科学|语文|本课程|语文\nROW 2 语文|数学|道德法治|足球|劳动\nROW 3 排球|综合实践|音乐|地方课程|美术\nROW 4 数学|数学|单/双|语文|张暑昀\nROW 5 科学|语文书法|外语|音乐|外语\nROW 6 美术|信息科技|校本课程|语文|篮球\nROW 7 做中学|AI普识|社团活动|体育活动|体育活动\nSCHDUMP_END\n"
+}

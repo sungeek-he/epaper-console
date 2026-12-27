@@ -1,0 +1,22 @@
+ESP32-S3-DevKitC-1 (16MB Flash) 固件速查
+Target chip: ESP32-S3 (image chip_id = 0x0009)
+Flash size: 16MB, SPI mode: DIO, freq: 80MHz (bootloader header)
+Partition table: huge_app.csv
+App partition: 0x10000, size 0x300000 (3MB)
+LittleFS partition (spiffs): 0x310000, size 0xE0000 (896KB)
+
+单独写入偏移:
+  0x000000  bootloader.bin
+  0x008000  partitions.bin
+  0x00E000  boot_app0.bin
+  0x010000  firmware.bin            (应用固件; --mode app)
+  0x310000  littlefs_clean.bin      (干净配置; --mode fs)
+
+整机合并镜像 (推荐新板):
+  0x000000  merged_full_16MB.bin   (--mode full)
+
+手动命令:
+  tools\esptool.exe --chip esp32s3 --port COM11 --baud 460800 write_flash 0x0 firmware\esp32s3_16mb\merged_full_16MB.bin
+
+首次启动: 无 wifi.cfg -> 屏幕显示 "等待配网 / AP: ESP32S3-EPaper"
+         热点 ESP32S3-EPaper (开放无密码), 浏览器打开 http://192.168.4.1 配置
