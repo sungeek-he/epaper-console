@@ -135,7 +135,6 @@ static bool timeReady = false;
 static int lastDrawDay = -1;        // 上次完整绘制的本地日期序号
 static long lastFetchKey = -1;      // 上次联网取数的 日期+时段 序号(/lastfetch)
 static uint32_t lastNtpTry = 0;
-static String scanHtml;
 
 // ---------------- 课程表 / 页面切换 ----------------
 static const int  SCH_MAX_ROWS = 10, SCH_COLS = 5;
@@ -299,44 +298,13 @@ static void collectScanResults(int n)
   WiFi.scanDelete();
 }
 
-static void buildScanHtml()
-{
-  scanHtml = "<!doctype html><meta charset='utf-8'>"
-             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-             "<title>ESP32-S3 E-Paper 配网</title><h2>选择 WiFi</h2>";
-  if (scanCount == 0) {
-    scanHtml += "<p>没有扫描到 WiFi，请在下方手动输入名称（区分大小写），或点“重新扫描”。</p>";
-  } else {
-    scanHtml += "<form action='/save' method='POST'>";
-    for (int i=0; i<scanCount; i++) {
-      String safe = htmlEscape(scanNets[i].ssid);
-      scanHtml += "<label><input type='radio' name='ssid' value='" + safe + "'";
-      if (i == 0) scanHtml += " checked";
-      scanHtml += "> " + safe + "  (" + String(scanNets[i].rssi) + " dBm";
-      if (scanNets[i].enc) scanHtml += ", 加密";
-      scanHtml += ")</label><br>";
-    }
-    scanHtml += "<br>WiFi 密码:<br><input name='pass' type='password'><br><br>"
-                "<input type='submit' value='保存 WiFi'></form>";
-  }
-  // 手动输入兜底: 扫描不到时也能配网
-  scanHtml += "<hr><h3>手动输入 WiFi</h3>"
-              "<form action='/save' method='POST'>"
-              "名称:<br><input name='ssid'><br>"
-              "密码:<br><input name='pass' type='password'><br><br>"
-              "<input type='submit' value='保存 WiFi'></form>";
-  scanHtml += "<br><form action='/rescan' method='GET'>"
-              "<button type='submit'>重新扫描</button></form>";
-  scanHtml += "<br><br><a href='/'>← 返回向导主页</a>";
-}
-
 static void beginHtml();            // 前置声明(定义在管理页区)
-static void saveScheduleFromArgs(); // 前置声明(定义在课程表存储区)
-static void saveHeadCfg();          // 前置声明(定义在课程表表头存储区)
 static bool saveWeatherCache(time_t stamp); // 前置声明(定义在天气缓存区)
 static void handleCmdApi();          // 前置声明(定义在 BLE 命令处理之后)
 static void handleScanJson();        // WiFi 扫描 JSON 接口(控制台 WiFi 通道使用)
 static char custText[64];           // 前置声明(定义在留言区)
+static const char* FW_VER = "v1.9";  // 固件版本(设备状态页显示)
+static String bleDevName = "ESP32S3-EPaper";   // 蓝牙广播名(实际带 MAC 后 4 位, bleInit 中生成)
 
 // 天气数据结构(上移到此处, 供配网主页的天气数据输入框与联网取数共用)
 struct WeatherNow {
@@ -350,104 +318,61 @@ struct WeatherNow {
 };
 static WeatherNow wnow;
 
-// 单页统一配置: WiFi / 天气 Key / 课程表 全部在一个表单, 一个按钮保存并重启
-// 课程表编辑区: 配网页与独立课程表页共用, 内容始终一致
-static void sendScheduleFields()
-{
-  server.sendContent("<hr><h3>3. 课程表（标题、表头和内容都可改，留空用默认）</h3>");
-  server.sendContent("课程表标题:<br><input name='title' size=24 maxlength=12 value='");
-  if (SCH_TITLE[0]) server.sendContent(htmlEscape(SCH_TITLE));
-  server.sendContent("'><br><small>红色标题，最多12字符；留空恢复默认</small><br><br>");
-  server.sendContent("<input type='hidden' name='rows' id='rows' value='");
-  server.sendContent(String(schRows));
-  server.sendContent("'><script>function re(){for(var i=1;i<sch.rows.length;i++){var c=sch.rows[i].cells;for(var j=0;j<6;j++)c[j].firstChild.name=j?'s'+(i-1)+'_'+(j-1):'p'+(i-1);}rows.value=sch.rows.length-1}function add(){if(sch.rows.length>10)return;var r=sch.insertRow();for(var j=0;j<6;j++)r.insertCell().innerHTML='<input size=5 maxlength=15>';r.insertCell().innerHTML='<button type=button onclick=del(this)>删</button>';re()}function del(b){b.parentNode.parentNode.remove();re()}</script>");
-  server.sendContent("<table id='sch' border=1 style='border-collapse:collapse;font-size:13px'>");
-  char row[512];
-  int hn = snprintf(row, sizeof(row), "<tr>");
-  for (int c=0; c<6; c++) {
-    hn += snprintf(row+hn, sizeof(row)-hn,
-                   "<th><input name='h%d' value='%.15s' size=4 maxlength=15></th>", c, HEAD[c]);
-  }
-  hn += snprintf(row+hn, sizeof(row)-hn, "<th>操作</th></tr>");
-  server.sendContent(row);
-  for (int r=0; r<schRows; r++) {
-    int n = snprintf(row, sizeof(row), "<tr><td><input name='p%d' value='%.15s' size=5 maxlength=15></td>", r, PERIODS[r]);
-    for (int c=0; c<SCH_COLS; c++) {
-      n += snprintf(row+n, sizeof(row)-n,
-                    "<td><input name='s%d_%d' value='%.15s' size=5 maxlength=15></td>",
-                    r, c, sched[r][c]);
-    }
-    n += snprintf(row+n, sizeof(row)-n,
-                  "<td><button type='button' onclick='del(this)'>删</button></td></tr>");
-    server.sendContent(row);
-  }
-  server.sendContent("</table><br><button type='button' onclick='add()'>+增加一行</button>"
-                     "<small>（最多10行，删除后自动重排）</small>");
-}
-
+// 配网向导: 只保留 1. WiFi + 2. 和风天气(可选); 课程表/留言交给在线控制台
 static void handleRoot()
 {
   beginHtml();
-  server.sendContent("<h2>ESP32-S3 墨水屏 · 一次性配置</h2>");
+  server.sendContent("<div class='head'><h2>配网向导</h2><p>分两步：连 WiFi → 保存重启</p></div>");
+  server.sendContent("<div class='stepper'><div></div><div></div></div>");
   server.sendContent("<form action='/setup/save' method='POST'>");
 
-  // ---- 1. WiFi ----
-  server.sendContent("<h3>1. WiFi</h3>");
+  // ---- 1. 选择 WiFi ----
+  server.sendContent("<div class='card'><h3>1. 选择 WiFi</h3>");
   if (scanCount > 0) {
     for (int i=0; i<scanCount; i++) {
       String safe = htmlEscape(scanNets[i].ssid);
-      server.sendContent("<label><input type='radio' name='ssid' value='");
+      server.sendContent("<label class='opt'><input type='radio' name='ssid' value='");
       server.sendContent(safe);
-      server.sendContent("'> ");
+      server.sendContent("'");
+      if (wifiCfg.ssid[0] && scanNets[i].ssid == String(wifiCfg.ssid)) server.sendContent(" checked");
+      server.sendContent("><span>");
       server.sendContent(safe);
-      server.sendContent(" (");
+      server.sendContent("</span><span class='sig'>");
       server.sendContent(String(scanNets[i].rssi));
-      server.sendContent(" dBm)</label><br>");
+      server.sendContent(" dBm · ");
+      server.sendContent(scanNets[i].enc ? "加密" : "开放");
+      server.sendContent("</span></label>");
     }
   } else {
-    server.sendContent("<p style='color:#888'>未扫描到 WiFi，请在下方手动输入名称。</p>");
+    server.sendContent("<p class='hint' style='margin-top:0'>没有扫描到 WiFi，请在下方手动输入名称（区分大小写），或点“重新扫描”。</p>");
   }
-  server.sendContent("<br>或手动输入名称:<br><input name='ssid_manual' size=32><br>");
-  server.sendContent("密码:<br><input name='pass' type='password' size=32><br>");
-  if (wifiCfg.ssid[0]) { server.sendContent("<small>已保存: "); server.sendContent(htmlEscape(wifiCfg.ssid)); server.sendContent("</small>"); }
-  server.sendContent("　<a href='/rescan'>重新扫描</a>");
+  server.sendContent("<a class='btn small ghost' href='/rescan' style='margin-top:4px'>重新扫描</a>");
+  server.sendContent("<div class='field'><span>WiFi 名称（可手动输入；填写时优先于上方选择）</span>"
+                     "<input name='ssid_manual' maxlength='63' autocapitalize='off' autocomplete='off'></div>");
+  server.sendContent("<div class='field'><span>WiFi 密码（开放网络留空）</span>"
+                     "<input name='pass' type='password' maxlength='63'></div>");
+  if (wifiCfg.ssid[0]) {
+    server.sendContent("<p class='hint'>已保存：");
+    server.sendContent(htmlEscape(wifiCfg.ssid));
+    server.sendContent("</p>");
+  }
+  server.sendContent("</div>");
 
-  // ---- 2. 和风天气 ----
-  server.sendContent("<hr><h3>2. 和风天气</h3>");
-  server.sendContent("API Key:<br><input name='key' size=40 maxlength=79 value='");
-  // 空值绝不单独 sendContent("") —— 分块传输下会发 0 长度 chunk 终止响应, 页面被截断
-  if (weatherCfg.key[0])  server.sendContent(htmlEscape(weatherCfg.key));
-  server.sendContent("'><br><br>城市名:<br><input name='city' size=20 maxlength=31 value='");
+  // ---- 2. 和风天气(可选) ----
+  server.sendContent("<div class='card'><h3>2. 和风天气（可选）</h3>");
+  server.sendContent("<div class='field'><span>API Key</span>"
+                     "<input name='key' maxlength='79' autocomplete='off' placeholder='");
+  server.sendContent(weatherCfg.key[0] ? "已保存 Key：留空沿用，填写则更新" : "可留空，稍后在在线控制台填写");
+  server.sendContent("'></div>");
+  server.sendContent("<div class='field'><span>城市</span><input name='city' maxlength='31' value='");
   if (weatherCfg.city[0]) server.sendContent(htmlEscape(weatherCfg.city));
-  server.sendContent("'><br><small>支持：昆明/北京/上海/广州/深圳/成都/重庆/杭州/南京/武汉/西安/天津/苏州/长沙/郑州/青岛/大理/曲靖/玉溪/丽江</small>");
+  server.sendContent("'></div>");
+  server.sendContent("<p class='hint'>支持昆明 / 北京 / 上海 / 广州 / 深圳 / 成都 / 重庆 / 杭州 / 南京 / 武汉 等 20 个城市；留空沿用当前配置。</p></div>");
 
-  // ---- 3. 课程表 (与独立课程表页共用同一套表单) ----
-  sendScheduleFields();
-
-  // ---- 4. 右上角自定义留言 ----
-  server.sendContent("<hr><h3>4. 右上角留言（最多14字）</h3>");
-  server.sendContent("留言:<br><input name='msg' size=24 maxlength=42 value='");
-  if (custText[0]) server.sendContent(htmlEscape(custText));
-  server.sendContent("'><br><small>显示在天气页顶部红框区，一排居中，最多14个汉字</small>");
-
-  // ---- 保存并重启 ----
-  server.sendContent("<hr><input type='submit' value='保存全部并重启'>");
+  server.sendContent("<button class='btn primary' type='submit' style='margin-top:2px'>保存并重启</button>");
   server.sendContent("</form>");
+  server.sendContent("<p class='hint' style='text-align:center'>课程表、留言等设置请在联网后通过在线控制台修改。</p>");
   server.sendContent("");
-}
-
-// WiFi 扫描配置页
-static void handleWifiPage()
-{
-  // 开机画状态页时腾空了 scanHtml, 用户点进本页时自动补扫一次
-  if (scanHtml.length() == 0 && !scanPending) {
-    WiFi.scanNetworks(true); scanPending = true;
-    server.send(200, "text/html; charset=utf-8",
-      "<!doctype html><meta charset='utf-8'><meta http-equiv='refresh' content='3;url=/wifi'>"
-      "<h2>正在扫描 WiFi...</h2><p>3 秒后自动刷新</p>");
-    return;
-  }
-  server.send(200, "text/html; charset=utf-8", scanHtml);
 }
 
 static void handleRescan()
@@ -456,64 +381,16 @@ static void handleRescan()
   if (!scanPending) {
     WiFi.scanNetworks(true);   // true = async
     scanPending = true;
-    scanHtml = "<!doctype html><meta charset='utf-8'>"
-               "<meta http-equiv='refresh' content='3;url=/wifi'>"
-               "<h2>正在扫描 WiFi...</h2><p>3 秒后自动返回</p>";
   }
-  server.send(200, "text/html; charset=utf-8", scanHtml);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "text/html; charset=utf-8",
+    "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<meta http-equiv='refresh' content='3;url=/'>"
+    "<body style='font-family:sans-serif;background:#f7f9fc;color:#1c2430;padding:24px'>"
+    "<h2>正在扫描 WiFi...</h2><p>3 秒后自动返回配网向导</p></body>");
 }
 
-static void handleSave()
-{
-  String ssid = server.hasArg("ssid") ? server.arg("ssid") : "";
-  String pass = server.hasArg("pass") ? server.arg("pass") : "";
-  ssid.trim();
-  if (ssid.length() == 0) {
-    beginHtml();
-    server.sendContent("<h2 style='color:#c00'>WiFi 名称不能为空</h2>");
-    server.sendContent("<p>请返回 <a href='/wifi'>WiFi 选择页</a> 重新选择或手动输入。</p>");
-    server.sendContent("");
-    return;
-  }
-  saveWiFiCfg(ssid, pass);
-  // 配网向导: 不立即重启, 让用户继续填课表/天气, 统一点完成
-  beginHtml();
-  server.sendContent("<h2>WiFi 已保存: "); server.sendContent(htmlEscape(wifiCfg.ssid)); server.sendContent("</h2>");
-  server.sendContent("<p><a href='/'>返回向导，配置天气 Key 和课表</a></p>");
-  server.sendContent("");
-}
-
-// 完成配网: 校验必填项后重启进 STA 模式
-static void handleFinish()
-{
-  beginHtml();
-  if (!wifiCfg.ssid[0]) {
-    server.sendContent("<h2 style='color:#c00'>尚未配置 WiFi</h2>");
-    server.sendContent("<p>请先 <a href='/wifi'>配置 WiFi</a> 再完成。</p>");
-    server.sendContent("");
-    return;
-  }
-  if (!weatherCfg.key[0]) {
-    server.sendContent("<h2 style='color:#c00'>尚未填写和风 API Key</h2>");
-    server.sendContent("<p>请在下方填写 Key 并保存，否则屏幕无法显示真实天气。</p>");
-    server.sendContent("<form action='/weather/save' method='POST'>");
-    server.sendContent("API Key:<br><input name='key' size=48 maxlength=79><br><br>");
-    server.sendContent("城市名:<br><input name='city' size=20 maxlength=31 value='");
-    server.sendContent(htmlEscape(weatherCfg.city));
-    server.sendContent("'><br><br><input type='submit' value='保存并继续'></form>");
-    server.sendContent("<p><a href='/finish'>仍要重启（用默认天气）</a></p>");
-    server.sendContent("");
-    return;
-  }
-  server.sendContent("<h2>配网完成</h2><p>设备正在重启并连接 WiFi...</p>");
-  server.sendContent("<p>WiFi: "); server.sendContent(htmlEscape(wifiCfg.ssid));
-  server.sendContent("　城市: "); if (weatherCfg.city[0]) server.sendContent(htmlEscape(weatherCfg.city)); server.sendContent("</p>");
-  server.sendContent("");
-  delay(500);
-  ESP.restart();
-}
-
-// 单页统一保存: 一次性保存 WiFi + 天气 Key + 课程表, 然后重启
+// 配网向导保存: 保存 WiFi + 可选的和风天气(留空沿用当前配置), 然后重启
 static void handleSetupSave()
 {
   // 1) WiFi: 手动输入优先, 否则用扫描单选
@@ -523,50 +400,57 @@ static void handleSetupSave()
   ssid.trim();
   String pass = server.hasArg("pass") ? server.arg("pass") : "";
 
-  // 2) 天气 Key + 城市
+  // 2) 天气 Key + 城市(均可选)
   String key  = server.hasArg("key")  ? server.arg("key")  : "";
   String city = server.hasArg("city") ? server.arg("city") : "";
   key.trim(); city.trim();
 
-  // 3) 课程表 (复用已有保存逻辑, 从表单参数读 s{r}_{c}) + 表头
-  saveScheduleFromArgs();
-  saveHeadCfg();
-
-  // 4) 右上角留言
-  if (server.hasArg("msg")) {
-    String msg = server.arg("msg"); msg.trim();
-    if (msg.length()) {
-      File f = LittleFS.open("/custom.txt", "w");
-      if (f) { f.println(msg); f.close(); }
-      strncpy(custText, msg.c_str(), sizeof(custText)-1);
-    }
-  }
-
-  // 手动天气入口已移除; 清除标志迫使下次开机重新联网取数并重绘
-  LittleFS.remove("/manual.flag");
-  LittleFS.remove("/draw.flag");
-
-  // 落盘
-  if (ssid.length()) saveWiFiCfg(ssid, pass);
-  {
-    File f = LittleFS.open(WEATHER_CFG_PATH, "w");
-    if (f) { f.println(key); f.println(city); f.close(); }
-  }
-  strncpy(weatherCfg.key, key.c_str(), sizeof(weatherCfg.key)-1);
-  if (city.length()) strncpy(weatherCfg.city, city.c_str(), sizeof(weatherCfg.city)-1);
-
-
-  beginHtml();
+  // WiFi 名称为空: 不写任何配置, 直接提示
   if (ssid.length() == 0) {
-    server.sendContent("<h2 style='color:#c00'>WiFi 名称为空</h2><p>请返回填写，或选择扫描到的网络。</p>");
+    beginHtml();
+    server.sendContent("<div class='card'><h2 class='err'>WiFi 名称为空</h2>"
+                       "<p>请返回填写，或选择扫描到的网络。</p>"
+                       "<a class='btn' href='/'>返回配网向导</a></div>");
     server.sendContent("");
     return;
   }
-  server.sendContent("<h2>全部已保存</h2><p>正在重启并连接 WiFi: ");
+
+  // 3) WiFi 落盘
+  saveWiFiCfg(ssid, pass);
+
+  // 4) 天气配置(可选): 只更新非空项, 留空沿用已保存配置
+  if (key.length() || city.length()) {
+    if (key.length()) { strncpy(weatherCfg.key, key.c_str(), sizeof(weatherCfg.key)-1); weatherCfg.key[sizeof(weatherCfg.key)-1] = 0; }
+    if (city.length()) { strncpy(weatherCfg.city, city.c_str(), sizeof(weatherCfg.city)-1); weatherCfg.city[sizeof(weatherCfg.city)-1] = 0; }
+    File f = LittleFS.open(WEATHER_CFG_PATH, "w");
+    if (f) { f.println(weatherCfg.key); f.println(weatherCfg.city); f.close(); }
+  }
+
+  // 清除标志迫使下次开机重新联网取数并重绘
+  LittleFS.remove("/manual.flag");
+  LittleFS.remove("/draw.flag");
+
+  // 5) 保存后提示页(配网完成反馈)
+  beginHtml();
+  server.sendContent("<div class='card'><div class='done'>"
+    "<div class='check'><svg width='28' height='28' viewBox='0 0 24 24' fill='none' stroke='#22c55e' stroke-width='2.4' "
+    "stroke-linecap='round' stroke-linejoin='round'><path d='M5 12.5l4.2 4.2L19 7'/></svg></div>"
+    "<h2>已保存，设备正在重启…</h2>"
+    "<p>WiFi：<b>");
   server.sendContent(htmlEscape(wifiCfg.ssid));
-  server.sendContent("</p>");
+  server.sendContent("</b> · 设备会自动连接并重新取数、全刷屏幕</p>");
+  server.sendContent("<div class='steps'>"
+    "<div class='step'><span class='no'>1</span><span>手机连回同一 WiFi「");
+  server.sendContent(htmlEscape(wifiCfg.ssid));
+  server.sendContent("」，等待约 20–40 秒</span></div>"
+    "<div class='step'><span class='no'>2</span><span>浏览器打开设备 IP（看屏幕右下角，或路由器设备列表）查看状态</span></div>"
+    "<div class='step'><span class='no'>3</span><span>日常控制：手机蓝牙打开在线控制台，连接 <b>");
+  server.sendContent(htmlEscape(bleDevName));
+  server.sendContent("</b></span></div></div>"
+    "<p class='hint' style='margin-top:12px'>若配网失败：重启设备后再次连接热点 ESP32S3-EPaper 重试。</p>"
+    "</div></div>");
   server.sendContent("");
-  delay(500);
+  delay(900);
   ESP.restart();
 }
 
@@ -627,23 +511,6 @@ static void saveHeadFiles()
   f.print(SCH_TITLE); f.print('\n');
   f.close();
 }
-static void saveHeadCfg()
-{
-  for (int r=0;r<schRows;r++) {
-    String v = server.hasArg(String("p")+r) ? server.arg(String("p")+r) : PERIODS[r];
-    v.trim(); if (v.length()) strncpy(PERIODS[r], v.c_str(), sizeof(PERIODS[r])-1);
-  }
-  for (int c=0;c<6;c++) {
-    String v = server.hasArg(String("h")+c) ? server.arg(String("h")+c) : HEAD[c];
-    v.trim(); if (v.length()) strncpy(HEAD[c], v.c_str(), sizeof(HEAD[c])-1);
-  }
-  String vt = server.hasArg("title") ? server.arg("title") : SCH_TITLE;
-  vt.trim();
-  if (vt.length()) strncpy(SCH_TITLE, vt.c_str(), sizeof(SCH_TITLE)-1);
-  else strncpy(SCH_TITLE, SCH_TITLE_DEFAULT, sizeof(SCH_TITLE)-1);
-  saveHeadFiles();
-}
-
 // ---------------- 课程表 LittleFS 存储 ----------------
 // 格式: 第一行 ROWS=n, 之后每行一节, 5 个科目用 '|' 分隔; 兼容旧版无 ROWS 行
 static void parseSchLine(const String& line, int r)
@@ -701,31 +568,6 @@ static void saveScheduleFiles()
     f.close();
   }
 }
-static void saveScheduleFromArgs()
-{
-  String rs = server.hasArg("rows") ? server.arg("rows") : "8";
-  int n = rs.toInt();
-  schRows = (n >= 1 && n <= SCH_MAX_ROWS) ? n : 8;
-  for (int r=0; r<SCH_MAX_ROWS; r++) {
-    for (int c=0; c<SCH_COLS; c++) sched[r][c][0] = 0;
-  }
-  for (int r=0; r<schRows; r++) {
-    String key = "p" + String(r);
-    if (server.hasArg(key)) {
-      String v = server.arg(key); v.trim();
-      strncpy(PERIODS[r], v.c_str(), sizeof(PERIODS[r])-1);
-    }
-    for (int c=0; c<SCH_COLS; c++) {
-      String key = "s" + String(r) + "_" + String(c);
-      if (server.hasArg(key)) {
-        String v = server.arg(key); v.trim();
-        strncpy(sched[r][c], v.c_str(), sizeof(sched[r][c])-1);
-      }
-    }
-  }
-  saveScheduleFiles();
-}
-
 static void loadViewCfg()
 {
   File f = LittleFS.open(VIEW_PATH, "r");
@@ -753,44 +595,125 @@ static int desiredPage(struct tm* ti)
   return 0;
 }
 
+static const char PAGE_CSS[] =
+  "*{box-sizing:border-box}"
+  "body{margin:0 auto;padding:14px;max-width:460px;background:#f7f9fc;color:#1c2430;"
+  "font-family:-apple-system,'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif;font-size:14px;line-height:1.5}"
+  "h2{margin:0 0 4px;font-size:18px;font-weight:600}"
+  "h3{margin:0 0 8px;font-size:14px;font-weight:600}"
+  "p{margin:6px 0}"
+  ".head{padding:2px 2px 12px}.head p{margin:2px 0 0;font-size:12px;color:#5b6776}"
+  ".card{background:#fff;border:1px solid #e3e8ef;border-radius:12px;padding:12px;margin-bottom:10px}"
+  ".online{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#15803d;"
+  "background:#e9f9ee;border:1px solid #b9ebc9;border-radius:999px;padding:3px 9px}"
+  ".online i{width:7px;height:7px;border-radius:50%;background:#22c55e;display:inline-block}"
+  ".kv{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-top:1px solid #eef1f5;font-size:13px}"
+  ".kv:first-of-type{border-top:0}.kv span:first-child{color:#5b6776}"
+  ".kv span:last-child{font-weight:600;text-align:right;word-break:break-all}"
+  ".mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}"
+  ".btn{display:flex;align-items:center;justify-content:center;width:100%;height:42px;border-radius:10px;"
+  "border:1px solid #d5dbe4;background:#fff;color:#1c2430;font-size:13px;font-weight:600;margin-top:8px;"
+  "text-decoration:none;cursor:pointer}"
+  ".btn.primary{background:#2563eb;border-color:#2563eb;color:#fff}"
+  ".btn.danger{background:#fff;border-color:#f0b4b4;color:#c62828}"
+  ".btn.ghost{background:#f4f6f9;border-color:#e3e8ef}"
+  ".btn.small{height:34px;font-size:12px;margin-top:0}"
+  ".btnrow{display:flex;gap:8px}.btnrow .btn{margin-top:0;flex:1}"
+  ".hint{margin:8px 0 0;font-size:11px;color:#6b7684;line-height:1.55}.hint a{color:#2563eb}"
+  ".console{border-color:#bfd4fb;background:#f5f9ff}.console h3{color:#1d4ed8}"
+  ".console .url{margin-top:8px;font-size:11px;color:#1d4ed8;word-break:break-all}"
+  ".warn{border-color:#f3dfb5;background:#fffaf0}.warn h3{color:#8a5a00}"
+  ".foot{padding:4px 4px 0;font-size:11px;color:#7a8694;line-height:1.6}"
+  "label.opt{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid #e3e8ef;"
+  "border-radius:10px;margin-bottom:6px;font-size:13px}"
+  "label.opt input{accent-color:#2563eb;margin:0}"
+  "label.opt .sig{margin-left:auto;font-size:11px;color:#6b7684}"
+  ".field{margin-top:8px}.field span{display:block;font-size:12px;color:#5b6776;margin-bottom:4px}"
+  "input:not([type=radio]){width:100%;height:40px;border:1px solid #d5dbe4;border-radius:10px;padding:0 10px;"
+  "font-size:13px;background:#fff}"
+  ".stepper{display:flex;gap:6px;margin-bottom:10px}.stepper div{flex:1;height:4px;border-radius:2px;background:#2563eb}"
+  ".done{display:flex;flex-direction:column;align-items:center;text-align:center;padding:18px 6px 6px}"
+  ".check{width:56px;height:56px;border-radius:50%;background:#e9f9ee;border:1px solid #b9ebc9;"
+  "display:flex;align-items:center;justify-content:center;margin-bottom:12px}"
+  ".done h2{margin:0 0 6px;font-size:17px}.done p{margin:0;font-size:12px;color:#5b6776;line-height:1.6}"
+  ".steps{text-align:left;margin-top:12px;width:100%}"
+  ".step{display:flex;gap:8px;padding:7px 0;font-size:12px;line-height:1.55;color:#34404e}"
+  ".step .no{flex:0 0 18px;height:18px;border-radius:50%;background:#eef2f8;color:#2563eb;font-size:11px;"
+  "font-weight:600;display:inline-flex;align-items:center;justify-content:center;margin-top:1px}"
+  ".err{color:#c62828}";
+
 // ---------------- STA 管理页 ----------------
 // 分块发送, 避免大 String 拼接(堆仅剩 ~2KB, 必须碎片最小化)
 static void beginHtml()
 {
   server.sendHeader("Connection", "close");
-  // 禁用浏览器缓存: 否则重连热点后手机/电脑可能展示旧版配网页(没有天气 Key 输入项)
+  // 禁用浏览器缓存: 否则重连热点后手机/电脑可能展示旧版页面
   server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   server.sendHeader("Pragma", "no-cache");
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/html; charset=utf-8", "");
   server.sendContent("<!doctype html><meta charset='utf-8'>"
     "<meta http-equiv='Cache-Control' content='no-store'>"
-    "<meta name='viewport' content='width=device-width,initial-scale=1'>");
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>ESP32-S3 墨水屏</title><style>");
+  server.sendContent(PAGE_CSS);
+  server.sendContent("</style>");
 }
 
 static void handleManageRoot()
 {
   beginHtml();
-  server.sendContent("<h2>ESP32-S3 墨水屏管理</h2>");
-  server.sendContent("<p>当前显示：");
+  server.sendContent("<div class='head'><h2>ESP32-S3 墨水屏</h2><p>设备状态 · 仅当前局域网可访问</p></div>");
+
+  // ---- 状态卡 ----
+  server.sendContent("<div class='card'><span class='online'><i></i>设备在线</span>");
+  server.sendContent("<div class='kv'><span>当前显示</span><span>");
   server.sendContent(curPage == 1 ? "课程表" : "天气日历");
-  server.sendContent("　模式：");
+  server.sendContent("</span></div><div class='kv'><span>显示模式</span><span>");
   server.sendContent(viewMode==0 ? "自动时段" : (viewMode==1 ? "课程表" : "天气"));
-  server.sendContent("</p>");
-  // 联网状态(证明配网成功)
-  server.sendContent("<p>已连接 WiFi：");
-  if (wifiCfg.ssid[0]) server.sendContent(htmlEscape(wifiCfg.ssid));
-  else server.sendContent("(未连接)");
-  server.sendContent("　IP："); server.sendContent(WiFi.localIP().toString());
-  server.sendContent("</p>");
-  // 重新配置入口: 移到顶部醒目位置, 联网成功后随时可重新配网
-  server.sendContent("<div style='background:#fff3cd;padding:10px;margin:10px 0;border:1px solid #e0a800'>"
-                     "<b>重新配置</b>（WiFi / 天气 Key / 课程表）：<br>"
-                     "<a href='/reconfig' onclick=\"return confirm('确定重新配网？设备将重启并打开热点 ESP32S3-EPaper')\" "
-                     "style='display:inline-block;padding:8px 16px;background:#c00;color:#fff;text-decoration:none'>重新配网 / 重新配置</a></div>");
-  server.sendContent("<p>切换显示：<a href='/view?m=1'>课表</a> | <a href='/view?m=2'>天气</a></p>");
-  server.sendContent("<p><a href='/schedule'>课程表</a> | <a href='/weather'>天气配置</a> | <a href='/refresh'>立即刷新</a></p>");
-  server.sendContent("<p>自动：工作日 6-9、19-22 显示课表，其余天气。</p>");
+  server.sendContent("</span></div><div class='kv'><span>WiFi</span><span>");
+  if (wifiCfg.ssid[0]) {
+    server.sendContent(htmlEscape(wifiCfg.ssid));
+    if (WiFi.status() == WL_CONNECTED) {
+      server.sendContent(" · ");
+      server.sendContent(String((int)WiFi.RSSI()));
+      server.sendContent(" dBm");
+    } else {
+      server.sendContent(" · 未连接");
+    }
+  } else {
+    server.sendContent("未配置");
+  }
+  server.sendContent("</span></div><div class='kv'><span>设备 IP</span><span class='mono'>");
+  server.sendContent(WiFi.localIP().toString());
+  server.sendContent("</span></div><div class='kv'><span>蓝牙名</span><span class='mono'>");
+  server.sendContent(htmlEscape(bleDevName));
+  server.sendContent("</span></div><div class='kv'><span>固件版本</span><span>");
+  server.sendContent(FW_VER);
+  server.sendContent("</span></div></div>");
+
+  // ---- 快捷操作 ----
+  server.sendContent("<div class='card'><h3>快捷操作</h3>"
+    "<div class='btnrow'>"
+    "<a class='btn small' href='/view?m=2'>切到天气页</a>"
+    "<a class='btn small' href='/view?m=1'>切到课表页</a>"
+    "</div>"
+    "<a class='btn small ghost' style='margin-top:8px' href='/refresh'>立即刷新并重新取数</a>"
+    "<p class='hint'>刷新会重启设备重新联网取数，全刷约 20–40 秒。</p></div>");
+
+  // ---- 在线控制台入口 ----
+  server.sendContent("<div class='card console'><h3>手机控制台 · 蓝牙直连</h3>"
+    "<p class='hint' style='margin-top:0;color:#34404e'>改课表、改天气 Key / 城市、切页、刷新；支持多台设备。</p>"
+    "<a class='btn primary' href='https://sungeek-he.github.io/epaper-console/' target='_blank' rel='noopener'>打开在线控制台</a>"
+    "<div class='url'>https://sungeek-he.github.io/epaper-console/</div>"
+    "<p class='hint'>Android Chrome 或电脑 Chrome / Edge 打开，距设备约 10 米内。</p></div>");
+
+  // ---- 重新配网 ----
+  server.sendContent("<div class='card warn'><h3>更换 WiFi / 重新配网</h3>"
+    "<p class='hint' style='margin-top:0'>会清除已保存的 WiFi 并重启，手机连接热点 <b>ESP32S3-EPaper</b> 后访问 192.168.4.1 配置。</p>"
+    "<a class='btn danger' href='/reconfig' onclick=\"return confirm('确定重新配网？设备将清除已保存的 WiFi、重启并打开热点 ESP32S3-EPaper')\">重新配网…</a></div>");
+
+  server.sendContent("<div class='foot'>课程表、天气配置已移至在线控制台，本页只保留状态、配网和入口。</div>");
   server.sendContent("");
 }
 
@@ -807,7 +730,7 @@ static void handleRefresh()
 {
   // 重启后堆最干净, 保证画布池一次分配成功, 避免运行期碎片导致刷新无效
   beginHtml();
-  server.sendContent("<h2>正在刷新屏幕...</h2><p>设备重启后重新绘制。</p>");
+  server.sendContent("<div class='card'><h2>正在刷新屏幕...</h2><p>设备重启后重新取数并全刷，约 20–40 秒。</p></div>");
   server.sendContent("");
   delay(300);
   ESP.restart();
@@ -817,64 +740,12 @@ static void handleRefresh()
 static void handleReconfig()
 {
   LittleFS.remove(WIFI_CFG_PATH);
-  server.sendHeader("Connection", "close");
-  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-  server.send(200, "text/html; charset=utf-8", "");
-  server.sendContent("<h2>已进入重新配网流程</h2><p>板子重启后请连接热点 ESP32S3-EPaper。</p>");
+  beginHtml();
+  server.sendContent("<div class='card'><h2>已进入重新配网流程</h2>"
+    "<p>设备正在重启并打开热点 <b>ESP32S3-EPaper</b>，请用手机连接该热点后访问 <b>192.168.4.1</b> 完成配网。</p></div>");
   server.sendContent("");
-  delay(500);
+  delay(600);
   ESP.restart();
-}
-
-// 独立课程表页: 与配网页第3区完全相同的表单 + 保存按钮
-static void handleSchedulePage()
-{
-  beginHtml();
-  server.sendContent("<h2>课程表</h2><form action='/schedule/save' method='POST'>");
-  sendScheduleFields();
-  server.sendContent("<hr><input type='submit' value='保存并刷新'> <a href='/'>返回</a></form>");
-  server.sendContent("");
-}
-
-static void handleScheduleSave()
-{
-  saveScheduleFromArgs();
-  saveHeadCfg();
-  beginHtml();
-  server.sendContent("<h2>课程表已保存</h2><p>正在重启并刷新屏幕...</p>");
-  server.sendContent("");
-  delay(300);
-  ESP.restart();
-}
-
-// ---------------- 天气配置页 (和风 Key + 城市) ----------------
-static void handleWeatherEdit()
-{
-  beginHtml();
-  server.sendContent("<h2>天气配置 (和风天气)</h2>");
-  server.sendContent("<form action='/weather/save' method='POST'>");
-  server.sendContent("API Key:<br><input name='key' size=48 maxlength=79 value='");
-  if (weatherCfg.key[0])  server.sendContent(htmlEscape(weatherCfg.key));
-  server.sendContent("'><br><br>城市名:<br><input name='city' size=20 maxlength=31 value='");
-  if (weatherCfg.city[0]) server.sendContent(htmlEscape(weatherCfg.city));
-  server.sendContent("'><br><br>");
-  server.sendContent("<input type='submit' value='保存'> <a href='/'>返回</a></form>");
-  server.sendContent("<p>保存后重启生效。</p>");
-  server.sendContent("");
-}
-
-static void handleWeatherSave()
-{
-  String key = server.hasArg("key") ? server.arg("key") : "";
-  String city = server.hasArg("city") ? server.arg("city") : "";
-  key.trim(); city.trim();
-  File f = LittleFS.open(WEATHER_CFG_PATH, "w");
-  if (f) { f.println(key); f.println(city); f.close(); }
-  strncpy(weatherCfg.key, key.c_str(), sizeof(weatherCfg.key)-1);
-  strncpy(weatherCfg.city, city.c_str(), sizeof(weatherCfg.city)-1);
-  beginHtml();
-  server.sendContent("<h2>天气配置已保存</h2><p><a href='/'>返回</a>　需重启设备生效。</p>");
-  server.sendContent("");
 }
 
 static String jsonEscape(const String& s)
@@ -938,16 +809,11 @@ static void handleScanJson()
 
 static void startManagePortal()
 {
-  scanHtml = "";   // STA 模式不再需要配网扫描页, 释放堆
   server.on("/", handleManageRoot);
   server.on("/view", HTTP_GET, handleView);
   server.on("/refresh", HTTP_GET, handleRefresh);
   server.on("/reconfig", HTTP_GET, handleReconfig);
   server.on("/setup/save", HTTP_POST, handleSetupSave);
-  server.on("/schedule", HTTP_GET, handleSchedulePage);  // 独立课程表页, 与配网页同一套表单
-  server.on("/schedule/save", HTTP_POST, handleScheduleSave);
-  server.on("/weather", HTTP_GET, handleWeatherEdit);
-  server.on("/weather/save", HTTP_POST, handleWeatherSave);
   server.on("/scan.json", HTTP_GET, handleScanJson);
   server.on("/cmd", HTTP_GET, handleCmdApi);
   server.onNotFound(handleManageRoot);
@@ -962,23 +828,15 @@ static void startConfigPortal()
   WiFi.mode(WIFI_STA);
   delay(100);
   collectScanResults(WiFi.scanNetworks());   // 同步扫描, 完成后即 scanDelete
-  buildScanHtml();
 
   // 2) 扫描完成再切 AP+STA 并开启热点, 保证 AP 稳定
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP("ESP32S3-EPaper");
   dnsServer.start(DNS_PORT, "*", WiFi.softAPIP());
-  // 单页统一配置路由: 主页一个表单搞定 WiFi/天气/课表, 统一保存重启
+  // 配网向导路由: 主页一个表单(WiFi + 可选和风天气), 保存重启; 课程表/留言由在线控制台管理
   server.on("/", handleRoot);
   server.on("/setup/save", HTTP_POST, handleSetupSave);
-  server.on("/wifi", HTTP_GET, handleWifiPage);
   server.on("/rescan", HTTP_GET, handleRescan);
-  server.on("/save", HTTP_POST, handleSave);
-  server.on("/schedule", HTTP_GET, handleSchedulePage);
-  server.on("/schedule/save", HTTP_POST, handleScheduleSave);
-  server.on("/weather", HTTP_GET, handleWeatherEdit);
-  server.on("/weather/save", HTTP_POST, handleWeatherSave);
-  server.on("/finish", HTTP_GET, handleFinish);
   server.onNotFound(handleRoot);
   server.begin();
 }
@@ -2026,7 +1884,6 @@ static const BLEUUID BLE_TX_UUID("e8f10003-5a3c-4b7e-9d21-8c6f0a1b2c3d");
 #define BLE_TX_PERM BLEPermission::ReadOpen
 static BLECharacteristic bleRxChr, bleTxChr;
 static BLEServer bleServer;
-static String bleDevName = "ESP32S3-EPaper";   // 实际名称带 MAC 后 4 位, 便于多设备区分
 static SemaphoreHandle_t bleMutex = nullptr;
 static bool bleReady = false;
 static bool bleClientConnected = false;
@@ -2449,10 +2306,8 @@ void loop()
       if (n >= 0) {              // 扫描完成
         scanPending = false;
         collectScanResults(n);
-        buildScanHtml();
       } else if (n == -2) {      // 扫描失败, 恢复页面让用户手动输入
         scanPending = false;
-        buildScanHtml();
       }
       // n == -1 表示仍在扫描, 继续等待
     }
