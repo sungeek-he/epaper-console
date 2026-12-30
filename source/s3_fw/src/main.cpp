@@ -42,6 +42,7 @@ GxEPD2_3C<Panel, Panel::HEIGHT/4> display(Panel(EPD_CS,EPD_DC,EPD_RST,EPD_BUSY))
 #include <DNSServer.h>
 #include <LittleFS.h>
 #include <WiFiClientSecure.h>
+#include "lan_console.h"
 #include <ArduinoJson.h>
 #include <time.h>
 #include <nongli.h>
@@ -303,7 +304,7 @@ static bool saveWeatherCache(time_t stamp); // 前置声明(定义在天气缓�
 static void handleCmdApi();          // 前置声明(定义在 BLE 命令处理之后)
 static void handleScanJson();        // WiFi 扫描 JSON 接口(控制台 WiFi 通道使用)
 static char custText[64];           // 前置声明(定义在留言区)
-static const char* FW_VER = "v1.9";  // 固件版本(设备状态页显示)
+static const char* FW_VER = "v2.0";  // 固件版本(设备状态页显示)
 static String bleDevName = "ESP32S3-EPaper";   // 蓝牙广播名(实际带 MAC 后 4 位, bleInit 中生成)
 
 // 天气数据结构(上移到此处, 供配网主页的天气数据输入框与联网取数共用)
@@ -443,7 +444,7 @@ static void handleSetupSave()
     "<div class='step'><span class='no'>1</span><span>手机连回同一 WiFi「");
   server.sendContent(htmlEscape(wifiCfg.ssid));
   server.sendContent("」，等待约 20–40 秒</span></div>"
-    "<div class='step'><span class='no'>2</span><span>浏览器打开设备 IP（看屏幕右下角，或路由器设备列表）查看状态</span></div>"
+    "<div class='step'><span class='no'>2</span><span>手机连回同一 WiFi 后，用任意浏览器打开设备 IP（路由器设备列表可查），进入状态页后点「局域网完整控制台」</span></div>"
     "<div class='step'><span class='no'>3</span><span>日常控制：手机蓝牙打开在线控制台，连接 <b>");
   server.sendContent(htmlEscape(bleDevName));
   server.sendContent("</b></span></div></div>"
@@ -621,6 +622,7 @@ static const char PAGE_CSS[] =
   ".btnrow{display:flex;gap:8px}.btnrow .btn{margin-top:0;flex:1}"
   ".hint{margin:8px 0 0;font-size:11px;color:#6b7684;line-height:1.55}.hint a{color:#2563eb}"
   ".console{border-color:#bfd4fb;background:#f5f9ff}.console h3{color:#1d4ed8}"
+  ".lan{border-color:#b7e4c7;background:#f3fbf5}.lan h3{color:#166534}.lan .url{margin-top:8px;font-size:11px;color:#15803d;word-break:break-all}"
   ".console .url{margin-top:8px;font-size:11px;color:#1d4ed8;word-break:break-all}"
   ".warn{border-color:#f3dfb5;background:#fffaf0}.warn h3{color:#8a5a00}"
   ".foot{padding:4px 4px 0;font-size:11px;color:#7a8694;line-height:1.6}"
@@ -701,19 +703,48 @@ static void handleManageRoot()
     "<a class='btn small ghost' style='margin-top:8px' href='/refresh'>立即刷新并重新取数</a>"
     "<p class='hint'>刷新会重启设备重新联网取数，全刷约 20–40 秒。</p></div>");
 
+  // ---- 局域网完整控制台入口(任意手机浏览器, 无需蓝牙) ----
+  server.sendContent("<div class='card lan'><h3>局域网完整控制台 · 任意浏览器</h3>"
+    "<p class='hint' style='margin-top:0;color:#34404e'>改课表、改天气 Key / 城市、留言、换 WiFi；手机与设备连同一 WiFi 即可，<b>不需要蓝牙</b>。</p>"
+    "<a class='btn primary' href='/console'>打开局域网控制台</a>"
+    "<div class='url'>http://");
+  server.sendContent(WiFi.localIP().toString());
+  server.sendContent("/console</div>"
+    "<p class='hint'>iPhone Safari、安卓自带浏览器、微信内置浏览器都能用；其他手机用上面的地址打开。</p></div>");
+
   // ---- 在线控制台入口 ----
   server.sendContent("<div class='card console'><h3>手机控制台 · 蓝牙直连</h3>"
     "<p class='hint' style='margin-top:0;color:#34404e'>改课表、改天气 Key / 城市、切页、刷新；支持多台设备。</p>"
     "<a class='btn primary' href='https://sungeek-he.github.io/epaper-console/' target='_blank' rel='noopener'>打开在线控制台</a>"
     "<div class='url'>https://sungeek-he.github.io/epaper-console/</div>"
-    "<p class='hint'>Android Chrome 或电脑 Chrome / Edge 打开，距设备约 10 米内。</p></div>");
+    "<p class='hint'>仅支持 Web Bluetooth 的浏览器（Android Chrome / 电脑 Chrome / Edge），距设备约 10 米内；浏览器不支持蓝牙时请用上方局域网控制台。</p></div>");
 
   // ---- 重新配网 ----
   server.sendContent("<div class='card warn'><h3>更换 WiFi / 重新配网</h3>"
     "<p class='hint' style='margin-top:0'>会清除已保存的 WiFi 并重启，手机连接热点 <b>ESP32S3-EPaper</b> 后访问 192.168.4.1 配置。</p>"
     "<a class='btn danger' href='/reconfig' onclick=\"return confirm('确定重新配网？设备将清除已保存的 WiFi、重启并打开热点 ESP32S3-EPaper')\">重新配网…</a></div>");
 
-  server.sendContent("<div class='foot'>课程表、天气配置已移至在线控制台，本页只保留状态、配网和入口。</div>");
+  server.sendContent("<div class='foot'>课表、天气与 WiFi 设置在「局域网完整控制台」或蓝牙在线控制台中修改；本页保留状态、快捷操作与入口。</div>");
+  server.sendContent("");
+}
+
+// 局域网完整控制台: 任意手机/电脑浏览器直连, 数据接口为 /cmd 与 /scan.json
+static void handleLanConsole()
+{
+  server.sendHeader("Connection", "close");
+  server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  server.sendHeader("Pragma", "no-cache");
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html; charset=utf-8", "");
+  uint8_t buf[1024];
+  size_t off = 0;
+  while (off < LAN_CONSOLE_HTML_LEN) {
+    size_t n = LAN_CONSOLE_HTML_LEN - off;
+    if (n > sizeof(buf)) n = sizeof(buf);
+    memcpy_P(buf, LAN_CONSOLE_HTML + off, n);
+    server.sendContent((const char*)buf, n);
+    off += n;
+  }
   server.sendContent("");
 }
 
@@ -810,6 +841,8 @@ static void handleScanJson()
 static void startManagePortal()
 {
   server.on("/", handleManageRoot);
+  server.on("/console", HTTP_GET, handleLanConsole);
+  server.on("/console/", HTTP_GET, handleLanConsole);
   server.on("/view", HTTP_GET, handleView);
   server.on("/refresh", HTTP_GET, handleRefresh);
   server.on("/reconfig", HTTP_GET, handleReconfig);

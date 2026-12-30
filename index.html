@@ -72,6 +72,16 @@ td.cell:hover{background:#ddf4ff}
 <div id="env" class="env">环境检测中…</div>
 <div id="last" class="muted" style="margin:0 0 10px">尚无通信记录</div>
 <div id="warn" class="tip" style="display:none"></div>
+<div id="lanbox" class="card" style="display:none;border-color:#9ec5fe;background:#f5f9ff">
+  <h2 style="color:#0550ae;margin-bottom:6px">没有蓝牙？用局域网控制台（无需 Web Bluetooth）</h2>
+  <p class="muted" style="margin:0 0 4px">手机与墨水屏连上<b>同一个 WiFi</b>，用任意浏览器（iPhone Safari、安卓自带浏览器、微信内置浏览器均可）打开设备自带网页控制台：</p>
+  <label>设备 IP（设备状态页或路由器设备列表可查）</label>
+  <div class="row">
+    <input id="lanip" inputmode="decimal" placeholder="例如 192.168.100.22">
+    <button id="lanopen" class="primary" style="flex:0 0 104px">打开控制台</button>
+  </div>
+  <p class="muted" style="margin:8px 0 0">打开后地址为 <code>http://设备IP/console</code>，改课表、改天气、留言、换 WiFi 都可以，不依赖蓝牙。</p>
+</div>
 <div class="tabs">
   <button class="active" data-tab="status">总览</button>
   <button data-tab="bt">蓝牙</button>
@@ -260,12 +270,15 @@ function checkSupport(){
   if(secure&&bt){
     el.className='env';
     el.textContent='蓝牙直连模式：安全上下文 + Web Bluetooth（'+location.host+'），直连本地设备';
-    warn.style.display='none';return true;
+    warn.style.display='none';
+    const lb=$('lanbox'); if(lb)lb.style.display='none';
+    return true;
   }
   el.className='env bad';
   const why=!secure?'当前不是安全上下文（HTTP 地址或 file://）':'当前浏览器不支持 Web Bluetooth';
-  el.textContent='蓝牙不可用：'+why+'；请用 Android Chrome 通过 https:// 地址打开本页';
-  warn.style.display='block';warn.textContent='本页仅支持蓝牙直连：需要 Android Chrome（或电脑版 Chrome/Edge）在 HTTPS 下打开，且手机靠近设备。';
+  el.textContent='蓝牙不可用：'+why+'；可改用下方「局域网控制台」，或用 Android Chrome 通过 https:// 打开本页';
+  warn.style.display='block';warn.textContent='当前浏览器不能通过网页蓝牙连接：请用 Android Chrome（或电脑版 Chrome/Edge）打开本页；若手机与设备在同一 WiFi，可直接用下方局域网控制台（不需要蓝牙）。';
+  const lb=$('lanbox'); if(lb)lb.style.display='block';
   return false;
 }
 // 「蓝牙」页签: 连接状态 / 当前设备 / 已记住设备数 + 搜索/连接/断开
@@ -738,8 +751,16 @@ $('bt-disc').onclick=async()=>{
   note('已手动断开');
 };
 
+$('lanopen').onclick=()=>{
+  const ip=$('lanip').value.trim();
+  if(!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)||ip.split('.').some(x=>+x>255)){note('请填写正确的设备 IP，例如 192.168.100.22');return;}
+  try{localStorage.setItem('epaper_lan_ip',ip);}catch(_){}
+  window.location.href='http://'+ip+'/console';
+};
+
 // 初始化: 静态托管版只走蓝牙直连
 (async()=>{
+  try{const ip=localStorage.getItem('epaper_lan_ip');if(ip&&$('lanip'))$('lanip').value=ip;}catch(_){}
   checkSupport();updateBadge();
   try{const tb=localStorage.getItem('epaper_tab');const b=tb&&document.querySelector('.tabs button[data-tab="'+tb+'"]');if(b)b.click();}catch(_){}
   // 刷新/关闭前提示: 蓝牙 GATT 连接会随页面卸载断开(防误触下拉刷新)
