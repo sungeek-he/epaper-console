@@ -81,6 +81,11 @@ td.cell:hover{background:#ddf4ff}
 #img-preview{display:block;width:100%;height:auto;margin-top:10px;border:1px solid var(--line);border-radius:8px;background:#fff}
 .imggrid{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
 .imggrid label{margin:10px 0 4px}
+.chkline{display:flex;gap:14px;align-items:center;padding:7px 0}
+.chkline label{margin:0;font-weight:400;display:flex;align-items:center;gap:5px;color:var(--fg);cursor:pointer}
+.chkline input[type=checkbox]{width:16px;height:16px;padding:0;margin:0;flex:none;accent-color:var(--accent)}
+.dirbtns{display:flex;gap:6px;margin-top:8px}
+.dirbtns button{flex:1;padding:6px 4px;font-size:12px}
 input[type=range]{padding:0;height:28px}
 .imgstate{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 10px;border-radius:8px;background:var(--soft);font-size:12px;margin-bottom:8px}
 .imgstate b{font-size:13px}
@@ -227,14 +232,21 @@ input[type=range]{padding:0;height:28px}
   </div>
   <div class="card">
     <h2>上传新图片到墨水屏</h2>
-    <p class="muted" style="margin-top:0">图片在手机/电脑浏览器里转成 400×300 三色点阵再上传（30,000 字节），设备只存点阵、不负责解码。支持 JPG / PNG / WebP / BMP。</p>
+    <p class="muted" style="margin-top:0">图片在手机/电脑浏览器里转成 400×300 三色点阵再上传（30,000 字节），设备只存点阵、不负责解码。支持 JPG / PNG / WebP / BMP；任意尺寸/比例默认<strong>自动满屏</strong>（按 400×300 居中裁切铺满整屏、不留白边），支持<strong>旋转 90°/180°/270°</strong> 与<strong>水平/垂直翻转</strong>，上传成功后设备自动切到图片页并全刷显示。</p>
     <input type="file" id="img-file" accept="image/*" style="display:none">
     <div class="imgdrop" id="img-drop">点击选择图片，或把图片拖到这里</div>
     <div class="imggrid">
       <div><label>颜色模式</label>
         <select id="img-mode"><option value="bwr">三色自动（黑/白/红）</option><option value="bw">纯黑白（抖动）</option></select></div>
       <div><label>适配方式</label>
-        <select id="img-fit"><option value="contain">完整显示（留白）</option><option value="cover">铺满裁切</option></select></div>
+        <select id="img-fit"><option value="cover">自动满屏（裁切铺满）</option><option value="contain">完整显示（留白）</option><option value="stretch">拉伸满屏（变形）</option></select></div>
+      <div><label>显示方向（旋转）</label>
+        <select id="img-rot"><option value="0">0°（原方向）</option><option value="90">顺时针 90°</option><option value="180">旋转 180°</option><option value="270">顺时针 270°</option></select></div>
+      <div><label>镜像翻转</label>
+        <div class="chkline">
+          <label><input type="checkbox" id="img-fliph">水平翻转</label>
+          <label><input type="checkbox" id="img-flipv">垂直翻转</label>
+        </div></div>
       <div><label>灰度处理</label>
         <select id="img-dither"><option value="bayer">有序抖动（推荐）</option><option value="fs">误差扩散</option><option value="none">不抖动（硬阈值）</option></select></div>
       <div><label>红色灵敏度 <span id="img-red-val" class="muted">50</span></label>
@@ -243,7 +255,7 @@ input[type=range]{padding:0;height:28px}
     <canvas id="img-preview" width="400" height="300" aria-label="三色预览"></canvas>
     <div class="muted" id="img-info" style="margin-top:6px">尚未选择图片</div>
     <div class="row" style="margin-top:10px"><button id="img-upload" class="primary" disabled>上传并显示到墨水屏</button></div>
-    <p class="muted">预览即屏幕上会出现的黑/白/红效果。照片类建议「纯黑白 + 误差扩散」；带红字/红图的用「三色自动」，可拖灵敏度看变化。</p>
+    <p class="muted">预览即屏幕上的实际效果（预览区就是整块 400×300 屏）：先按「显示方向」旋转/翻转，再按「适配方式」自动满屏。照片类建议「纯黑白 + 误差扩散」；带红字/红图的用「三色自动」，可拖灵敏度看变化。</p>
   </div>
 </div>
 </div>
@@ -949,13 +961,14 @@ async function saveSched(){
 const IMG_W=400,IMG_H=300,IMG_PLANE=15000,IMG_TOTAL=30000;
 const IMG_BAYER=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];
 let imgSrc=null,imgFileName='',imgPlanes=null,imgUploading=false,imgDevHas=false;
+let imgRot=0,imgFlipH=false,imgFlipV=false;   // 图片显示方向: 顺时针角度 + 水平/垂直翻转
 const imgCtx=$('img-preview').getContext('2d');
 function imgSetState(has,uploading){
   imgDevHas=!!has;
   const box=$('img-state');
   box.classList.toggle('on',imgDevHas);
   $('img-state-main').textContent=uploading?'图片上传中…':(imgDevHas?'设备已有图片':'设备还没有图片');
-  $('img-state-sub').textContent=imgDevHas?'400×300 三色 · 30,000 字节 · /image.bin':'上传后会自动切到图片页显示';
+  $('img-state-sub').textContent=imgDevHas?'400×300 三色 · 30,000 字节 · 满屏显示 /image.bin':'上传后自动满屏显示到墨水屏';
 }
 function refreshImageStatus(){ if(DIRECT||mode==='wifi')httpSend('IMAGE',true); }
 function imgLoadFile(f){
@@ -967,17 +980,57 @@ function imgLoadFile(f){
   im.onerror=()=>{URL.revokeObjectURL(url);toast('图片解码失败，请换一张 JPG / PNG 图片');};
   im.src=url;
 }
+function imgDirText(){
+  const rot=((imgRot%360)+360)%360;
+  const parts=[];
+  if(rot)parts.push('顺时针 '+rot+'°');
+  if(imgFlipH&&imgFlipV)parts.push('水平+垂直翻转');
+  else if(imgFlipH)parts.push('水平翻转');
+  else if(imgFlipV)parts.push('垂直翻转');
+  return parts.join(' · ');
+}
+function imgOrientCanvas(){
+  // 按当前方向(先旋转、再按屏幕轴镜像)生成方向校正后的源画布
+  const srcW=imgSrc.naturalWidth||imgSrc.width,srcH=imgSrc.naturalHeight||imgSrc.height;
+  const rot=((imgRot%360)+360)%360;
+  const swap=rot===90||rot===270;
+  const iw=swap?srcH:srcW,ih=swap?srcW:srcH;
+  if(!rot&&!imgFlipH&&!imgFlipV)return {canvas:imgSrc,w:iw,h:ih,sw:srcW,sh:srcH};
+  const rc=document.createElement('canvas');rc.width=iw;rc.height=ih;
+  const rg=rc.getContext('2d');
+  rg.imageSmoothingEnabled=true;rg.imageSmoothingQuality='high';
+  rg.translate(iw/2,ih/2);
+  rg.scale(imgFlipH?-1:1,imgFlipV?-1:1);
+  rg.rotate(rot*Math.PI/180);
+  rg.drawImage(imgSrc,-srcW/2,-srcH/2);
+  return {canvas:rc,w:iw,h:ih,sw:srcW,sh:srcH};
+}
 function renderImagePreview(){
   if(!imgSrc)return;
-  const iw=imgSrc.naturalWidth||imgSrc.width,ih=imgSrc.naturalHeight||imgSrc.height;
-  if(!iw||!ih){toast('图片尺寸无效');return;}
+  const srcW=imgSrc.naturalWidth||imgSrc.width,srcH=imgSrc.naturalHeight||imgSrc.height;
+  if(!srcW||!srcH){toast('图片尺寸无效');return;}
+  const org=imgOrientCanvas();
+  const iw=org.w,ih=org.h,source=org.canvas;   // iw/ih 为旋转后的有效宽高
   const off=document.createElement('canvas');off.width=IMG_W;off.height=IMG_H;
   const g=off.getContext('2d',{willReadFrequently:true});
   g.fillStyle='#ffffff';g.fillRect(0,0,IMG_W,IMG_H);
-  const sc=$('img-fit').value==='cover'?Math.max(IMG_W/iw,IMG_H/ih):Math.min(IMG_W/iw,IMG_H/ih);
-  const dw=iw*sc,dh=ih*sc;
+  const fit=$('img-fit').value;
+  let fitNote='自动满屏';
   g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
-  g.drawImage(imgSrc,(IMG_W-dw)/2,(IMG_H-dh)/2,dw,dh);
+  if(fit==='stretch'){
+    g.drawImage(source,0,0,IMG_W,IMG_H);
+    fitNote='拉伸满屏';
+  }else{
+    const sc=fit==='cover'?Math.max(IMG_W/iw,IMG_H/ih):Math.min(IMG_W/iw,IMG_H/ih);
+    const dw=iw*sc,dh=ih*sc;
+    g.drawImage(source,(IMG_W-dw)/2,(IMG_H-dh)/2,dw,dh);
+    if(fit==='cover'){
+      const cutX=Math.max(0,1-IMG_W/dw),cutY=Math.max(0,1-IMG_H/dh);
+      fitNote=(cutX>0.01||cutY>0.01)
+        ? '自动满屏·居中裁切'+(cutX>0.01?'（左右共裁 '+Math.round(cutX*100)+'%）':(cutY>0.01?'（上下共裁 '+Math.round(cutY*100)+'%）':''))
+        : '自动满屏·无需裁切';
+    }else fitNote='完整显示·留白';
+  }
   const src=g.getImageData(0,0,IMG_W,IMG_H).data;
   const n=IMG_W*IMG_H;
   const colMode=$('img-mode').value,dither=$('img-dither').value;
@@ -1048,7 +1101,8 @@ function renderImagePreview(){
   }
   imgPlanes=buf;
   const pc=v=>((v/n)*100).toFixed(1)+'%';
-  $('img-info').textContent='已选：'+imgFileName+'（'+iw+'×'+ih+'）→ 黑 '+pc(blackCount)+' / 红 '+pc(redCount)+' · 已生成 30,000 字节点阵';
+  const dirTxt=imgDirText();
+  $('img-info').textContent='已选：'+imgFileName+'（'+srcW+'×'+srcH+'）'+(dirTxt?' · 方向：'+dirTxt:'')+' · '+fitNote+' → 黑 '+pc(blackCount)+' / 红 '+pc(redCount)+' · 已生成 30,000 字节点阵';
   $('img-upload').disabled=false;
 }
 async function uploadImageToDevice(){
@@ -1067,7 +1121,7 @@ async function uploadImageToDevice(){
     if(!r.ok||!j||!j.ok)throw new Error((j&&j.err)||('HTTP '+r.status+' '+txt.slice(0,60)));
     imgDevHas=true;
     imgSetState(true,false);
-    note('图片上传成功，设备已切到图片页并开始全刷（约 17 秒）…');
+    note('图片上传成功，设备已自动切到图片页并满屏全刷（约 17 秒）…');
     startRefreshWatch(22,true);
     setTimeout(refreshImageStatus,1800);
   }catch(e){
@@ -1084,6 +1138,9 @@ $('img-file').onchange=()=>{const f=$('img-file').files&&$('img-file').files[0];
 ['dragleave','drop'].forEach(ev=>$('img-drop').addEventListener(ev,e=>{e.preventDefault();$('img-drop').classList.remove('over');}));
 $('img-drop').addEventListener('drop',e=>{const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];if(f)imgLoadFile(f);});
 ['img-mode','img-fit','img-dither'].forEach(id=>$(id).onchange=renderImagePreview);
+$('img-rot').onchange=()=>{imgRot=parseInt($('img-rot').value,10)||0;renderImagePreview();};
+$('img-fliph').onchange=()=>{imgFlipH=$('img-fliph').checked;renderImagePreview();};
+$('img-flipv').onchange=()=>{imgFlipV=$('img-flipv').checked;renderImagePreview();};
 $('img-red').oninput=()=>{$('img-red-val').textContent=$('img-red').value;renderImagePreview();};
 $('img-upload').onclick=uploadImageToDevice;
 $('b-img-show').onclick=async()=>{

@@ -313,7 +313,7 @@ static bool saveWeatherCache(time_t stamp); // 前置声明(定义在天气缓�
 static void handleCmdApi();          // 前置声明(定义在 BLE 命令处理之后)
 static void handleScanJson();        // WiFi 扫描 JSON 接口(控制台 WiFi 通道使用)
 static char custText[64];           // 前置声明(定义在留言区)
-static const char* FW_VER = "v2.1";  // 固件版本(设备状态页显示)
+static const char* FW_VER = "v2.2";  // 固件版本(设备状态页显示)
 static String bleDevName = "ESP32S3-EPaper";   // 蓝牙广播名(实际带 MAC 后 4 位, bleInit 中生成)
 
 // 天气数据结构(上移到此处, 供配网主页的天气数据输入框与联网取数共用)
