@@ -159,6 +159,13 @@ static const char* SCHED_DEFAULT[8][5] = {
 static char sched[SCH_MAX_ROWS][SCH_COLS][16];  // 最多10节×5天, 每格最多15字节(5汉字)
 static const char* SCHED_PATH = "/schedule.txt";
 static const char* VIEW_PATH  = "/view.cfg";
+// 图片页数据: 固定 400x300 三色位图, /image.bin = 黑平面15000B + 红平面15000B
+// 1bpp 按行 MSB 优先(每行50B), 位 0=着墨(黑/红)、位 1=底色, 与 GFXcanvas1/GxEPD2 缓冲一致
+static const char* IMAGE_PATH = "/image.bin";
+static const char* IMAGE_TMP_PATH = "/image.tmp";
+static const uint16_t IMG_W = 400, IMG_H = 300;
+static const size_t IMG_PLANE = (size_t)(IMG_W/8) * IMG_H;   // 15000
+static const size_t IMG_TOTAL = IMG_PLANE * 2;               // 30000
 
 // ---------------- 天气配置 (和风天气) ----------------
 // /weather.cfg 两行: 第一行 API Key, 第二行 城市名
@@ -202,8 +209,10 @@ static void loadWeatherCfg()
   if (l1.length()) strncpy(weatherCfg.key, l1.c_str(), sizeof(weatherCfg.key)-1);
   if (l2.length()) strncpy(weatherCfg.city, l2.c_str(), sizeof(weatherCfg.city)-1);
 }
-static int  viewMode = 0;           // 0=自动时段 1=强制课表 2=强制天气
-static int  curPage  = -1;          // 0=天气日历 1=课程表
+static int  viewMode = 0;           // 0=自动时段 1=强制课表 2=强制天气 3=强制图片
+static int  curPage  = -1;          // 0=天气日历 1=课程表 2=图片
+static const char* pageName(int p) { return p==1 ? "课程表" : (p==2 ? "图片" : "天气日历"); }
+static const char* viewLabel(int v) { return v==0 ? "自动时段" : (v==1 ? "课程表" : (v==2 ? "天气" : "图片")); }
 static bool forceRedraw = false;    // 管理页操作后请求立即全刷
 static volatile bool wifiReconnectReq = false;  // BLE/Web 触发立即重连 WiFi
 static volatile uint32_t wifiReconnectReqAt = 0;
@@ -304,7 +313,7 @@ static bool saveWeatherCache(time_t stamp); // 前置声明(定义在天气缓�
 static void handleCmdApi();          // 前置声明(定义在 BLE 命令处理之后)
 static void handleScanJson();        // WiFi 扫描 JSON 接口(控制台 WiFi 通道使用)
 static char custText[64];           // 前置声明(定义在留言区)
-static const char* FW_VER = "v2.0";  // 固件版本(设备状态页显示)
+static const char* FW_VER = "v2.1";  // 固件版本(设备状态页显示)
 static String bleDevName = "ESP32S3-EPaper";   // 蓝牙广播名(实际带 MAC 后 4 位, bleInit 中生成)
 
 // 天气数据结构(上移到此处, 供配网主页的天气数据输入框与联网取数共用)
@@ -575,7 +584,7 @@ static void loadViewCfg()
   if (!f) return;
   int v = f.readStringUntil('\n').toInt();
   f.close();
-  if (v >= 0 && v <= 2) viewMode = v;
+  if (v >= 0 && v <= 3) viewMode = v;
 }
 
 static void saveViewCfg()
@@ -589,6 +598,7 @@ static int desiredPage(struct tm* ti)
 {
   if (viewMode == 1) return 1;
   if (viewMode == 2) return 0;
+  if (viewMode == 3) return 2;
   int wd = ti->tm_wday;   // 0=周日
   if (wd >= 1 && wd <= 5 &&
       ((ti->tm_hour >= SCH_START_H && ti->tm_hour <= SCH_END_H) ||
@@ -670,9 +680,9 @@ static void handleManageRoot()
   // ---- 状态卡 ----
   server.sendContent("<div class='card'><span class='online'><i></i>设备在线</span>");
   server.sendContent("<div class='kv'><span>当前显示</span><span>");
-  server.sendContent(curPage == 1 ? "课程表" : "天气日历");
+  server.sendContent(pageName(curPage));
   server.sendContent("</span></div><div class='kv'><span>显示模式</span><span>");
-  server.sendContent(viewMode==0 ? "自动时段" : (viewMode==1 ? "课程表" : "天气"));
+  server.sendContent(viewLabel(viewMode));
   server.sendContent("</span></div><div class='kv'><span>WiFi</span><span>");
   if (wifiCfg.ssid[0]) {
     server.sendContent(htmlEscape(wifiCfg.ssid));
@@ -699,13 +709,14 @@ static void handleManageRoot()
     "<div class='btnrow'>"
     "<a class='btn small' href='/view?m=2'>切到天气页</a>"
     "<a class='btn small' href='/view?m=1'>切到课表页</a>"
+    "<a class='btn small' href='/view?m=3'>切到图片页</a>"
     "</div>"
     "<a class='btn small ghost' style='margin-top:8px' href='/refresh'>立即刷新并重新取数</a>"
     "<p class='hint'>刷新会重启设备重新联网取数，全刷约 20–40 秒。</p></div>");
 
   // ---- 局域网完整控制台入口(任意手机浏览器, 无需蓝牙) ----
   server.sendContent("<div class='card lan'><h3>局域网完整控制台 · 任意浏览器</h3>"
-    "<p class='hint' style='margin-top:0;color:#34404e'>改课表、改天气 Key / 城市、留言、换 WiFi；手机与设备连同一 WiFi 即可，<b>不需要蓝牙</b>。</p>"
+    "<p class='hint' style='margin-top:0;color:#34404e'>改课表、改天气 Key / 城市、<b>上传图片</b>、留言、换 WiFi；手机与设备连同一 WiFi 即可，<b>不需要蓝牙</b>。</p>"
     "<a class='btn primary' href='/console'>打开局域网控制台</a>"
     "<div class='url'>http://");
   server.sendContent(WiFi.localIP().toString());
@@ -724,7 +735,7 @@ static void handleManageRoot()
     "<p class='hint' style='margin-top:0'>会清除已保存的 WiFi 并重启，手机连接热点 <b>ESP32S3-EPaper</b> 后访问 192.168.4.1 配置。</p>"
     "<a class='btn danger' href='/reconfig' onclick=\"return confirm('确定重新配网？设备将清除已保存的 WiFi、重启并打开热点 ESP32S3-EPaper')\">重新配网…</a></div>");
 
-  server.sendContent("<div class='foot'>课表、天气与 WiFi 设置在「局域网完整控制台」或蓝牙在线控制台中修改；本页保留状态、快捷操作与入口。</div>");
+  server.sendContent("<div class='foot'>课表、天气、图片与 WiFi 设置在「局域网完整控制台」中修改（蓝牙在线控制台可改课表/天气/切页）；本页保留状态、快捷操作与入口。</div>");
   server.sendContent("");
 }
 
@@ -748,11 +759,68 @@ static void handleLanConsole()
   server.sendContent("");
 }
 
+// ---------------- 图片页上传接口: POST /api/image (multipart, 字段名 img, 30000 字节) ----------------
+// 浏览器端把图片转成 400x300 三色点阵后上传; 设备边收边写 /image.tmp, 收齐校验大小后替换 /image.bin
+static File imgUpFile;
+static bool imgUpActive = false, imgUpOk = false;
+static size_t imgUpBytes = 0;
+
+static void handleImageUploadStream()
+{
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    if (imgUpActive) { imgUpOk = false; return; }   // 只接受一个文件字段
+    imgUpActive = true; imgUpOk = false; imgUpBytes = 0;
+    LittleFS.remove(IMAGE_TMP_PATH);
+    imgUpFile = LittleFS.open(IMAGE_TMP_PATH, "w");
+    imgUpOk = (bool)imgUpFile;
+    Serial.printf("image upload start: %s\n", up.filename.c_str()); Serial.flush();
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (imgUpOk && imgUpFile) {
+      if (imgUpBytes + up.currentSize <= IMG_TOTAL) {
+        size_t w = imgUpFile.write(up.buf, up.currentSize);
+        if (w == up.currentSize) imgUpBytes += w; else imgUpOk = false;
+      } else imgUpOk = false;   // 超过 30KB 直接作废, 不写多余数据
+    }
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (imgUpFile) imgUpFile.close();
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    if (imgUpFile) imgUpFile.close();
+    imgUpOk = false; imgUpActive = false;
+    LittleFS.remove(IMAGE_TMP_PATH);
+  }
+}
+
+static void handleImageUploadDone()
+{
+  bool ok = imgUpActive && imgUpOk && imgUpBytes == IMG_TOTAL;
+  if (imgUpFile) imgUpFile.close();
+  if (ok) {
+    LittleFS.remove(IMAGE_PATH);
+    ok = LittleFS.rename(IMAGE_TMP_PATH, IMAGE_PATH);
+  }
+  if (ok) {
+    File chk = LittleFS.open(IMAGE_PATH, "r");
+    ok = chk && chk.size() == IMG_TOTAL;
+    if (chk) chk.close();
+  }
+  if (!ok) LittleFS.remove(IMAGE_TMP_PATH);
+  Serial.printf("image upload done ok=%d bytes=%u\n", (int)ok, (unsigned)imgUpBytes); Serial.flush();
+  imgUpActive = false; imgUpOk = false;
+  server.sendHeader("Cache-Control", "no-store");
+  if (ok) {
+    viewMode = 3; saveViewCfg(); forceRedraw = true;   // 上传成功自动切到图片页并全刷
+    server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"size\":30000,\"view\":3}");
+  } else {
+    server.send(400, "application/json; charset=utf-8", "{\"ok\":false,\"err\":\"image must be 30000 bytes\"}");
+  }
+}
+
 static void handleView()
 {
   if (server.hasArg("m")) {
     int m = server.arg("m").toInt();
-    if (m >= 0 && m <= 2) { viewMode = m; saveViewCfg(); forceRedraw = true; }
+    if (m >= 0 && m <= 3) { viewMode = m; saveViewCfg(); forceRedraw = true; }
   }
   server.sendHeader("Location", "/"); server.send(303);
 }
@@ -849,6 +917,7 @@ static void startManagePortal()
   server.on("/setup/save", HTTP_POST, handleSetupSave);
   server.on("/scan.json", HTTP_GET, handleScanJson);
   server.on("/cmd", HTTP_GET, handleCmdApi);
+  server.on("/api/image", HTTP_POST, handleImageUploadDone, handleImageUploadStream);
   server.onNotFound(handleManageRoot);
   server.begin();
   webServerActive = true;
@@ -1694,6 +1763,39 @@ static void drawSchedulePage()
   refreshEPD();
 }
 
+// ---------------- 图片页: 直接读取 /image.bin 两个平面到画布并全刷 ----------------
+static void drawImagePage()
+{
+  allocCanvases(true, false);    // 黑+红两平面
+  if (!pCvBlack || !pCvBlack->getBuffer() || !pCvRed || !pCvRed->getBuffer()) {
+    Serial.println("drawImagePage SKIPPED: canvas alloc failed"); Serial.flush();
+    freeCanvases();
+    return;
+  }
+  File f = LittleFS.open(IMAGE_PATH, "r");
+  bool ok = false;
+  if (f && f.size() == IMG_TOTAL) {
+    size_t n1 = f.read(pCvBlack->getBuffer(), IMG_PLANE);
+    size_t n2 = f.read(pCvRed->getBuffer(), IMG_PLANE);
+    ok = (n1 == IMG_PLANE && n2 == IMG_PLANE);
+  }
+  if (f) f.close();
+  if (!ok) {
+    // 未上传图片/文件损坏: 显示占位提示, 避免把花屏推上屏
+    cvBlack.fillScreen(1);
+    cvRed.fillScreen(1);
+    setupFont(cvBlack, FONT_TEXT);
+    centerText(200, 142, "未上传图片");
+    setupFont(cvBlack, FONT_SUB);
+    centerText(200, 168, "请到局域网控制台「图片」页上传 400×300 图片");
+    Serial.println("drawImagePage: no image, placeholder shown"); Serial.flush();
+  } else {
+    Serial.println("drawImagePage: image loaded"); Serial.flush();
+  }
+  refreshEPD();
+  Serial.println("finished."); Serial.flush();
+}
+
 // ---------------- 动态天气日历页 ----------------
 static void drawPage(struct tm* ti, time_t now)
 {
@@ -1896,6 +1998,7 @@ static void edpDrawTask(void*)
     Serial.println("EDP task: full refresh start"); Serial.flush();
     wakeEPD();
     if (want == 1) drawSchedulePage();
+    else if (want == 2) drawImagePage();
     else { loadWeatherCache(now); drawPage(&today, now); }
     taskENTER_CRITICAL(&edpMux);
     curPage = want; lastDrawDay = localDayIndex(&today);
@@ -1982,8 +2085,8 @@ static void bleHandleLine(String line)
     bleReplyRaw("HELP|STATUS|PING|SCAN");
     bleReplyRaw("WIFI <ssid> <pass>|WIFIRECONN");
     bleReplyRaw("WEATHER <key> <city>|CITY <name>");
-    bleReplyRaw("VIEW 0|1|2|CUSTOM <text>");
-    bleReplyRaw("REFRESH|RECONFIG");
+    bleReplyRaw("VIEW 0|1|2|3|CUSTOM <text>");
+    bleReplyRaw("REFRESH|RECONFIG|IMAGE|IMGDEL");
     bleReplyRaw("SCHDUMP|SCHROWS <n>|SCHTITLE <t>");
     bleReplyRaw("SCHHEAD <h1|..|h6>|SCHPER <r> <name>");
     bleReplyRaw("SCHROW <r> <s1|..|s5>|SCHCELL <r> <c> <t>|SCHSAVE|SCHLOAD");
@@ -1995,7 +2098,7 @@ static void bleHandleLine(String line)
     snprintf(buf, sizeof(buf), "WIFI=%d SSID=%s RSSI=%d", (int)(WiFi.status()==WL_CONNECTED),
              wifiCfg.ssid, (int)(WiFi.status()==WL_CONNECTED ? WiFi.RSSI() : 0)); bleReplyRaw(buf);
     snprintf(buf, sizeof(buf), "IP=%s", deviceIp); bleReplyRaw(buf);
-    snprintf(buf, sizeof(buf), "PAGE=%s VIEW=%d BUSY=%d", curPage==1?"课程表":"天气日历", viewMode, (int)edpIsBusy()); bleReplyRaw(buf);
+    snprintf(buf, sizeof(buf), "PAGE=%s VIEW=%d BUSY=%d", pageName(curPage), viewMode, (int)edpIsBusy()); bleReplyRaw(buf);
     snprintf(buf, sizeof(buf), "CITY=%s KEYSET=%d", weatherCfg.city, (int)(weatherCfg.key[0]!=0)); bleReplyRaw(buf);
     snprintf(buf, sizeof(buf), "TIME=%d LASTFETCH=%ld", (int)timeReady, (long)lastFetchKey); bleReplyRaw(buf);
     snprintf(buf, sizeof(buf), "FLASH_KB=%u HEAP_KB=%u", (unsigned)(ESP.getFlashChipSize()/1024), (unsigned)(ESP.getFreeHeap()/1024)); bleReplyRaw(buf);
@@ -2045,9 +2148,24 @@ static void bleHandleLine(String line)
   }
   if (op == "VIEW") {
     int m = rest.toInt();
-    if (m<0 || m>2) { bleReplyRaw("ERR view must be 0/1/2"); return; }
+    if (m<0 || m>3) { bleReplyRaw("ERR view must be 0/1/2/3"); return; }
     viewMode = m; saveViewCfg(); forceRedraw = true;
     snprintf(buf, sizeof(buf), "OK view=%d", m); bleReplyRaw(buf); return;
+  }
+  if (op == "IMAGE") {
+    File f = LittleFS.open(IMAGE_PATH, "r");
+    bool ok = f && f.size() == IMG_TOTAL;
+    if (f) f.close();
+    if (ok) { snprintf(buf, sizeof(buf), "IMAGE=OK SIZE=%u", (unsigned)IMG_TOTAL); bleReplyRaw(buf); }
+    else bleReplyRaw("IMAGE=NONE");
+    return;
+  }
+  if (op == "IMGDEL") {
+    LittleFS.remove(IMAGE_PATH);
+    if (viewMode == 3) { viewMode = 2; saveViewCfg(); }
+    forceRedraw = true;
+    bleReplyRaw("OK image deleted");
+    return;
   }
   if (op == "CUSTOM") {
     File f = LittleFS.open("/custom.txt", "w");
@@ -2314,6 +2432,8 @@ void setup()
       lastDrawDay = localDayIndex(&today);
       if (curPage == 1) {
         drawSchedulePage();
+      } else if (curPage == 2) {
+        drawImagePage();
       } else {
         loadWeatherCache(now);
         drawPage(&today, now);

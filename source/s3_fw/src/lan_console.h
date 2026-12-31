@@ -75,6 +75,16 @@ td.cell:hover{background:#ddf4ff}
 .ch .s.err{color:var(--err);font-weight:600}
 .prog{height:8px;background:var(--soft);border-radius:999px;overflow:hidden;margin-top:8px}
 .prog i{display:block;height:100%;width:0;background:var(--accent);transition:width .4s}
+/* 图片页签 */
+.imgdrop{border:1px dashed #b6c2cf;border-radius:10px;padding:18px 10px;text-align:center;color:var(--muted);background:#fafbfc;cursor:pointer;font-size:13px;margin-top:6px}
+.imgdrop.over{border-color:var(--accent);background:#eef5ff;color:var(--accent)}
+#img-preview{display:block;width:100%;height:auto;margin-top:10px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.imggrid{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.imggrid label{margin:10px 0 4px}
+input[type=range]{padding:0;height:28px}
+.imgstate{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 10px;border-radius:8px;background:var(--soft);font-size:12px;margin-bottom:8px}
+.imgstate b{font-size:13px}
+.imgstate.on{background:#dafbe1;color:var(--ok)}
 </style>
 </head>
 <body class="direct" data-mode="wifi">
@@ -91,6 +101,7 @@ td.cell:hover{background:#ddf4ff}
   <button data-tab="wifi">WiFi</button>
   <button data-tab="config">配置</button>
   <button data-tab="sched">课表</button>
+  <button data-tab="image">图片</button>
 </div>
 
 <div id="pane-status" class="pane active">
@@ -134,6 +145,7 @@ td.cell:hover{background:#ddf4ff}
     <div class="row" style="margin-top:12px">
       <button id="b-view2">切到天气页</button>
       <button id="b-view1">切到课表页</button>
+      <button id="b-view3">切到图片页</button>
     </div>
     <div class="row"><button id="b-refresh" class="primary">立即刷新并重新取数</button></div>
     <div id="refbox" style="display:none"><div id="reftext" class="muted">屏幕全刷中…</div><div class="prog"><i id="refbar"></i></div></div>
@@ -200,6 +212,38 @@ td.cell:hover{background:#ddf4ff}
       <button id="b-schsave" class="primary">保存课表并刷新屏幕</button>
       <button id="b-schload">放弃修改并重新读取</button>
     </div>
+  </div>
+</div>
+
+<div id="pane-image" class="pane">
+  <div class="card">
+    <h2>设备里的图片</h2>
+    <div class="imgstate" id="img-state"><b id="img-state-main">读取中…</b><span id="img-state-sub" class="muted"></span></div>
+    <div class="row">
+      <button id="b-img-show">切到图片页显示</button>
+      <button id="b-img-del" class="danger">删除设备里的图片</button>
+    </div>
+    <p class="muted">图片常驻设备（/image.bin），切到别的页面后随时可以再切回来；每次切页或上传后全刷约 17 秒。</p>
+  </div>
+  <div class="card">
+    <h2>上传新图片到墨水屏</h2>
+    <p class="muted" style="margin-top:0">图片在手机/电脑浏览器里转成 400×300 三色点阵再上传（30,000 字节），设备只存点阵、不负责解码。支持 JPG / PNG / WebP / BMP。</p>
+    <input type="file" id="img-file" accept="image/*" style="display:none">
+    <div class="imgdrop" id="img-drop">点击选择图片，或把图片拖到这里</div>
+    <div class="imggrid">
+      <div><label>颜色模式</label>
+        <select id="img-mode"><option value="bwr">三色自动（黑/白/红）</option><option value="bw">纯黑白（抖动）</option></select></div>
+      <div><label>适配方式</label>
+        <select id="img-fit"><option value="contain">完整显示（留白）</option><option value="cover">铺满裁切</option></select></div>
+      <div><label>灰度处理</label>
+        <select id="img-dither"><option value="bayer">有序抖动（推荐）</option><option value="fs">误差扩散</option><option value="none">不抖动（硬阈值）</option></select></div>
+      <div><label>红色灵敏度 <span id="img-red-val" class="muted">50</span></label>
+        <input type="range" id="img-red" min="0" max="100" value="50" step="1"></div>
+    </div>
+    <canvas id="img-preview" width="400" height="300" aria-label="三色预览"></canvas>
+    <div class="muted" id="img-info" style="margin-top:6px">尚未选择图片</div>
+    <div class="row" style="margin-top:10px"><button id="img-upload" class="primary" disabled>上传并显示到墨水屏</button></div>
+    <p class="muted">预览即屏幕上会出现的黑/白/红效果。照片类建议「纯黑白 + 误差扩散」；带红字/红图的用「三色自动」，可拖灵敏度看变化。</p>
   </div>
 </div>
 </div>
@@ -334,7 +378,7 @@ function setMode(m,silent){
   document.body.dataset.mode=m;
   updateRows();checkSupport();updateBadge();
   if(m==='wifi'){
-    if(DIRECT){httpSend('STATUS',true);if(!schDirty)loadSched(true);}
+    if(DIRECT){httpSend('STATUS',true);httpSend('IMAGE',true);if(!schDirty)loadSched(true);}
     else if(devIp){pollWifi();httpSend('STATUS',true);if(!schDirty)loadSched(true);}
     else discoverDevice(true);
   }else if(connected){bleSend('STATUS',true);if(!schDirty)loadSched(true);}
@@ -346,6 +390,7 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.pane').forEach(x=>x.classList.remove('active'));
   b.classList.add('active');$('pane-'+b.dataset.tab).classList.add('active');
   try{localStorage.setItem('epaper_tab',b.dataset.tab);}catch(_){}
+  if(b.dataset.tab==='image')refreshImageStatus();
 });
 document.querySelectorAll('#mswitch button').forEach(b=>b.onclick=()=>{if(b.dataset.mode!==mode)setMode(b.dataset.mode);});
 CITIES.forEach(c=>{const o=document.createElement('option');o.value=c;o.textContent='城市：'+c;$('city').appendChild(o);});
@@ -625,7 +670,8 @@ function onLine(line){
       else if(k==='RSSI'){stRssi=v;}
       else if(k==='IP'){if(v&&v!=='0.0.0.0')setDeviceIp(v);}
       else if(k==='PAGE'){$('s-page').textContent=v;if(v!==lastPageShown){lastPageShown=v;if(!quiet)note('设备状态已同步：'+v);}}
-      else if(k==='VIEW')$('s-view').textContent=['自动时段','强制课表','强制天气'][parseInt(v)]||v;
+      else if(k==='VIEW')$('s-view').textContent=['自动时段','强制课表','强制天气','强制图片'][parseInt(v)]||v;
+      else if(k==='IMAGE')imgSetState(v==='OK',false);
       else if(k==='BUSY'){const b=v==='1';$('s-busy').textContent=b?'全刷中':'就绪';if(b)startRefreshWatch(20,false);else stopRefreshWatch();}
       else if(k==='CITY'){$('s-city').textContent=v;$('city').value=v;}
       else if(k==='KEYSET')$('s-key').textContent=v==='1'?'已配置':'未配置';
@@ -689,7 +735,7 @@ async function discoverDevice(verbose){
 function startRefreshWatch(sec,disable){
   stopRefreshWatch();
   const total=sec,t0=Date.now();
-  if(disable)['b-view2','b-view1','b-refresh','b-schsave'].forEach(id=>$(id).disabled=true);
+  if(disable)['b-view2','b-view1','b-view3','b-refresh','b-schsave'].forEach(id=>$(id).disabled=true);
   $('refbox').style.display='block';$('s-busy').textContent='全刷中';
   refreshTimer=setInterval(()=>{
     const el=(Date.now()-t0)/1000,pct=Math.min(100,Math.round(el/total*100));
@@ -705,7 +751,7 @@ function startRefreshWatch(sec,disable){
 function stopRefreshWatch(){
   if(refreshTimer){clearInterval(refreshTimer);refreshTimer=null;}
   $('refbox').style.display='none';
-  ['b-view2','b-view1','b-refresh','b-schsave'].forEach(id=>$(id).disabled=false);
+  ['b-view2','b-view1','b-view3','b-refresh','b-schsave'].forEach(id=>$(id).disabled=false);
 }
 async function startScan(){
   $('b-scan').disabled=true;scanFound=0;
@@ -898,6 +944,158 @@ async function saveSched(){
     }
   }finally{btn.disabled=false;}
 }
+// ---------------- 图片页: 浏览器端三色转换 + 上传 POST /api/image ----------------
+// 位图格式: 黑平面15000B + 红平面15000B, 1bpp 按行 MSB 优先(每行50B), 位0=着墨(清位), 位1=底色
+const IMG_W=400,IMG_H=300,IMG_PLANE=15000,IMG_TOTAL=30000;
+const IMG_BAYER=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];
+let imgSrc=null,imgFileName='',imgPlanes=null,imgUploading=false,imgDevHas=false;
+const imgCtx=$('img-preview').getContext('2d');
+function imgSetState(has,uploading){
+  imgDevHas=!!has;
+  const box=$('img-state');
+  box.classList.toggle('on',imgDevHas);
+  $('img-state-main').textContent=uploading?'图片上传中…':(imgDevHas?'设备已有图片':'设备还没有图片');
+  $('img-state-sub').textContent=imgDevHas?'400×300 三色 · 30,000 字节 · /image.bin':'上传后会自动切到图片页显示';
+}
+function refreshImageStatus(){ if(DIRECT||mode==='wifi')httpSend('IMAGE',true); }
+function imgLoadFile(f){
+  if(!f)return;
+  if(!/^image\//.test(f.type||'')){toast('请选择图片文件（JPG / PNG / WebP / BMP）');return;}
+  const url=URL.createObjectURL(f);
+  const im=new Image();
+  im.onload=()=>{URL.revokeObjectURL(url);imgSrc=im;imgFileName=(f.name||'image').slice(0,40);renderImagePreview();};
+  im.onerror=()=>{URL.revokeObjectURL(url);toast('图片解码失败，请换一张 JPG / PNG 图片');};
+  im.src=url;
+}
+function renderImagePreview(){
+  if(!imgSrc)return;
+  const iw=imgSrc.naturalWidth||imgSrc.width,ih=imgSrc.naturalHeight||imgSrc.height;
+  if(!iw||!ih){toast('图片尺寸无效');return;}
+  const off=document.createElement('canvas');off.width=IMG_W;off.height=IMG_H;
+  const g=off.getContext('2d',{willReadFrequently:true});
+  g.fillStyle='#ffffff';g.fillRect(0,0,IMG_W,IMG_H);
+  const sc=$('img-fit').value==='cover'?Math.max(IMG_W/iw,IMG_H/ih):Math.min(IMG_W/iw,IMG_H/ih);
+  const dw=iw*sc,dh=ih*sc;
+  g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
+  g.drawImage(imgSrc,(IMG_W-dw)/2,(IMG_H-dh)/2,dw,dh);
+  const src=g.getImageData(0,0,IMG_W,IMG_H).data;
+  const n=IMG_W*IMG_H;
+  const colMode=$('img-mode').value,dither=$('img-dither').value;
+  const sens=Math.max(0,Math.min(100,parseInt($('img-red').value,10)||0));
+  $('img-red-val').textContent=sens;
+  const redThr=110-sens;   // 红度阈值: R-max(G,B) 达到该值且 R>=80 判红
+  const black=new Uint8Array(n),red=new Uint8Array(n);
+  const gray=new Float32Array(n);
+  let redCount=0;
+  for(let i=0,p=0;i<n;i++,p+=4){
+    const r=src[p],gg=src[p+1],b=src[p+2];
+    if(colMode==='bwr'&&r>=80&&(r-Math.max(gg,b))>=redThr){red[i]=1;gray[i]=-1;redCount++;}
+    else gray[i]=0.299*r+0.587*gg+0.114*b;
+  }
+  let blackCount=0;
+  if(dither==='fs'){
+    for(let y=0;y<IMG_H;y++){
+      const rev=!!(y&1);
+      for(let k=0;k<IMG_W;k++){
+        const x=rev?IMG_W-1-k:k,i=y*IMG_W+x,v=gray[i];
+        if(v<0)continue;
+        const isBlack=v<128;
+        if(isBlack){black[i]=1;blackCount++;}
+        const err=v-(isBlack?0:255);
+        if(!rev){
+          if(x+1<IMG_W&&gray[i+1]>=0)gray[i+1]+=err*7/16;
+          if(y+1<IMG_H){
+            if(x>0&&gray[i+IMG_W-1]>=0)gray[i+IMG_W-1]+=err*3/16;
+            if(gray[i+IMG_W]>=0)gray[i+IMG_W]+=err*5/16;
+            if(x+1<IMG_W&&gray[i+IMG_W+1]>=0)gray[i+IMG_W+1]+=err*1/16;
+          }
+        }else{
+          if(x>0&&gray[i-1]>=0)gray[i-1]+=err*7/16;
+          if(y+1<IMG_H){
+            if(x+1<IMG_W&&gray[i+IMG_W+1]>=0)gray[i+IMG_W+1]+=err*3/16;
+            if(gray[i+IMG_W]>=0)gray[i+IMG_W]+=err*5/16;
+            if(x>0&&gray[i+IMG_W-1]>=0)gray[i+IMG_W-1]+=err*1/16;
+          }
+        }
+      }
+    }
+  }else{
+    for(let y=0;y<IMG_H;y++)for(let x=0;x<IMG_W;x++){
+      const i=y*IMG_W+x,v=gray[i];
+      if(v<0)continue;
+      const t=dither==='bayer'?(IMG_BAYER[(y&3)*4+(x&3)]+0.5)/16*255:128;
+      if(v<t){black[i]=1;blackCount++;}
+    }
+  }
+  // 预览(尽量贴近三色屏实际观感)
+  const out=imgCtx.createImageData(IMG_W,IMG_H),od=out.data;
+  for(let i=0,p=0;i<n;i++,p+=4){
+    if(red[i]){od[p]=200;od[p+1]=38;od[p+2]=38;}
+    else if(black[i]){od[p]=24;od[p+1]=24;od[p+2]=24;}
+    else{od[p]=255;od[p+1]=255;od[p+2]=255;}
+    od[p+3]=255;
+  }
+  imgCtx.putImageData(out,0,0);
+  // 打包成设备位图: 黑平面15000B + 红平面15000B
+  const buf=new Uint8Array(IMG_TOTAL);buf.fill(0xFF);
+  for(let y=0;y<IMG_H;y++){
+    const row=y*50;
+    for(let x=0;x<IMG_W;x++){
+      const i=y*IMG_W+x,mask=0x80>>(x&7),idx=row+(x>>3);
+      if(black[i])buf[idx]&=~mask;
+      if(red[i])buf[IMG_PLANE+idx]&=~mask;
+    }
+  }
+  imgPlanes=buf;
+  const pc=v=>((v/n)*100).toFixed(1)+'%';
+  $('img-info').textContent='已选：'+imgFileName+'（'+iw+'×'+ih+'）→ 黑 '+pc(blackCount)+' / 红 '+pc(redCount)+' · 已生成 30,000 字节点阵';
+  $('img-upload').disabled=false;
+}
+async function uploadImageToDevice(){
+  if(!imgPlanes){toast('请先选择图片');return;}
+  if(imgUploading)return;
+  imgUploading=true;
+  const btn=$('img-upload');btn.disabled=true;
+  imgSetState(imgDevHas,true);
+  note('正在上传图片点阵（30,000 字节）…');
+  try{
+    const fd=new FormData();
+    fd.append('img',new Blob([imgPlanes],{type:'application/octet-stream'}),'image.bin');
+    const r=await fetch('/api/image',{method:'POST',body:fd,cache:'no-store'});
+    const txt=await r.text();
+    let j=null;try{j=JSON.parse(txt);}catch(_){}
+    if(!r.ok||!j||!j.ok)throw new Error((j&&j.err)||('HTTP '+r.status+' '+txt.slice(0,60)));
+    imgDevHas=true;
+    imgSetState(true,false);
+    note('图片上传成功，设备已切到图片页并开始全刷（约 17 秒）…');
+    startRefreshWatch(22,true);
+    setTimeout(refreshImageStatus,1800);
+  }catch(e){
+    imgSetState(imgDevHas,false);
+    note('图片上传失败：'+e.message);
+  }finally{
+    imgUploading=false;
+    btn.disabled=!imgPlanes;
+  }
+}
+$('img-drop').onclick=()=>$('img-file').click();
+$('img-file').onchange=()=>{const f=$('img-file').files&&$('img-file').files[0];if(f)imgLoadFile(f);};
+['dragover','dragenter'].forEach(ev=>$('img-drop').addEventListener(ev,e=>{e.preventDefault();$('img-drop').classList.add('over');}));
+['dragleave','drop'].forEach(ev=>$('img-drop').addEventListener(ev,e=>{e.preventDefault();$('img-drop').classList.remove('over');}));
+$('img-drop').addEventListener('drop',e=>{const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];if(f)imgLoadFile(f);});
+['img-mode','img-fit','img-dither'].forEach(id=>$(id).onchange=renderImagePreview);
+$('img-red').oninput=()=>{$('img-red-val').textContent=$('img-red').value;renderImagePreview();};
+$('img-upload').onclick=uploadImageToDevice;
+$('b-img-show').onclick=async()=>{
+  const ok=await sendCmd('VIEW 3');
+  if(ok){note('已请求切到图片页，等待全刷…');startRefreshWatch(22,true);}
+};
+$('b-img-del').onclick=async()=>{
+  if(!confirm('删除设备里的图片？删除后需重新上传才能显示'))return;
+  const ok=await sendCmd('IMGDEL');
+  if(ok){note('已删除设备图片');setTimeout(refreshImageStatus,800);}
+};
+
 $('connect').onclick=connect;
 $('pick').onclick=pickDevice;
 $('devsel').onchange=()=>{
@@ -941,6 +1139,10 @@ $('b-view2').onclick=async()=>{
 $('b-view1').onclick=async()=>{
   const ok=await sendCmd('VIEW 1');
   if(ok){note('已请求切到课表页，等待全刷…');startRefreshWatch(22,true);}
+};
+$('b-view3').onclick=async()=>{
+  const ok=await sendCmd('VIEW 3');
+  if(ok){note('已请求切到图片页，等待全刷…');startRefreshWatch(22,true);}
 };
 $('b-refresh').onclick=async()=>{
   if(!confirm('立即重启并重新取数、全刷屏幕？约需 20-40 秒'))return;
