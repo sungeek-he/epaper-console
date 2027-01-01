@@ -13,10 +13,10 @@ LittleFS partition (spiffs): 0x310000, size 0xE0000 (896KB)
   0x310000  littlefs_clean.bin      (干净配置; --mode fs)
 
 整机合并镜像 (推荐新板):
-  0x000000  merged_full_16MB.bin   (--mode full)
+  0x000000  merged_full_16MB.bin    (--mode full)
 
 手动命令:
-  tools\esptool.exe --chip esp32s3 --port COM11 --baud 460800 write_flash 0x0 firmware\esp32s3_16mb\merged_full_16MB.bin
+  tools\esptool.exe --chip esp32s3 --port COM12 --baud 460800 write_flash 0x0 firmware\esp32s3_16mb\merged_full_16MB.bin
 
 首次启动: 无 wifi.cfg -> 屏幕显示 "等待配网 / AP: ESP32S3-EPaper"
          热点 ESP32S3-EPaper (开放无密码), 浏览器打开 http://192.168.4.1 配置

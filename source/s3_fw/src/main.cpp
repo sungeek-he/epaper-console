@@ -313,7 +313,7 @@ static bool saveWeatherCache(time_t stamp); // 前置声明(定义在天气缓�
 static void handleCmdApi();          // 前置声明(定义在 BLE 命令处理之后)
 static void handleScanJson();        // WiFi 扫描 JSON 接口(控制台 WiFi 通道使用)
 static char custText[64];           // 前置声明(定义在留言区)
-static const char* FW_VER = "v2.2";  // 固件版本(设备状态页显示)
+static const char* FW_VER = "v2.3";  // 固件版本(设备状态页显示); v2.3: BLE 图片直传(WriteNR + MTU + IMGBEGIN/IMGEND)
 static String bleDevName = "ESP32S3-EPaper";   // 蓝牙广播名(实际带 MAC 后 4 位, bleInit 中生成)
 
 // 天气数据结构(上移到此处, 供配网主页的天气数据输入框与联网取数共用)
@@ -2016,9 +2016,14 @@ static void edpDrawTask(void*)
 static const BLEUUID BLE_SVC_UUID("e8f10001-5a3c-4b7e-9d21-8c6f0a1b2c3d");
 static const BLEUUID BLE_RX_UUID("e8f10002-5a3c-4b7e-9d21-8c6f0a1b2c3d");
 static const BLEUUID BLE_TX_UUID("e8f10003-5a3c-4b7e-9d21-8c6f0a1b2c3d");
+// v2.3 图片直传: 新增 WriteNR 数据特征, 手机把 30000B 点阵分块写入这里(不经文本命令行)
+static const BLEUUID BLE_IMG_UUID("e8f10004-5a3c-4b7e-9d21-8c6f0a1b2c3d");
 #define BLE_RX_PERM BLEPermission::WriteOpen
 #define BLE_TX_PERM BLEPermission::ReadOpen
-static BLECharacteristic bleRxChr, bleTxChr;
+static BLECharacteristic bleRxChr, bleTxChr, bleImgChr;
+static uint8_t imgBleBuf[IMG_TOTAL];     // 30KB 图片接收缓冲(回调里只 memcpy, 校验与写盘在主循环做)
+static bool imgBleActive = false, imgBleOverflow = false;
+static size_t imgBlePos = 0;
 static BLEServer bleServer;
 static SemaphoreHandle_t bleMutex = nullptr;
 static bool bleReady = false;
@@ -2048,6 +2053,16 @@ static String bleUpper(const String& s)
   String o = s;
   for (unsigned int i=0; i<o.length(); i++) o[i] = (char)toupper((unsigned char)o[i]);
   return o;
+}
+// 标准 CRC32 (IEEE 802.3, 多项式 0xEDB88320, 与小程序 utils/protocol.js crc32 一致)
+static uint32_t crc32Buf(const uint8_t* data, size_t len)
+{
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (int k = 0; k < 8; k++) crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+  }
+  return crc ^ 0xFFFFFFFFu;
 }
 // 整行覆盖语义: 第 i 段为空则清空该槽位, 不足 maxN 段的尾部同样清空
 // (否则清掉某格/删行后旧内容会残留)
@@ -2090,6 +2105,7 @@ static void bleHandleLine(String line)
     bleReplyRaw("SCHDUMP|SCHROWS <n>|SCHTITLE <t>");
     bleReplyRaw("SCHHEAD <h1|..|h6>|SCHPER <r> <name>");
     bleReplyRaw("SCHROW <r> <s1|..|s5>|SCHCELL <r> <c> <t>|SCHSAVE|SCHLOAD");
+    bleReplyRaw("IMGBEGIN 30000|IMGEND <crc32>");   // v2.3: 数据走 e8f10004 WriteNR 特征
     return;
   }
   if (op == "STATUS") {
@@ -2165,6 +2181,63 @@ static void bleHandleLine(String line)
     if (viewMode == 3) { viewMode = 2; saveViewCfg(); }
     forceRedraw = true;
     bleReplyRaw("OK image deleted");
+    return;
+  }
+  // ---- v2.3 图片直传: IMGBEGIN 30000 -> 手机往 IMG 特征写 30000B -> IMGEND <CRC32> ----
+  if (op == "IMGBEGIN") {
+    long total = rest.toInt();
+    if (total != (long)IMG_TOTAL) {
+      snprintf(buf, sizeof(buf), "ERR IMGBEGIN expects %u", (unsigned)IMG_TOTAL); bleReplyRaw(buf); return;
+    }
+    bleLock();
+    imgBlePos = 0; imgBleOverflow = false; imgBleActive = true;
+    bleUnlock();
+    snprintf(buf, sizeof(buf), "OK IMGBEGIN %u", (unsigned)IMG_TOTAL); bleReplyRaw(buf); return;
+  }
+  if (op == "IMGEND") {
+    String hexIn = rest; hexIn.trim(); hexIn.toUpperCase();
+    size_t got; bool active, overflow;
+    bleLock();
+    got = imgBlePos; active = imgBleActive; overflow = imgBleOverflow;
+    imgBleActive = false;   // 先停收, 缓冲内容此后固定, 可安全在锁外校验/写盘
+    bleUnlock();
+    if (!active) { bleReplyRaw("ERR IMGEND without IMGBEGIN"); return; }
+    if (overflow || got != IMG_TOTAL) {
+      snprintf(buf, sizeof(buf), "ERR image size %u/%u", (unsigned)got, (unsigned)IMG_TOTAL); bleReplyRaw(buf); return;
+    }
+    uint32_t crc = crc32Buf(imgBleBuf, IMG_TOTAL);
+    char crcHex[16];
+    snprintf(crcHex, sizeof(crcHex), "%08lX", (unsigned long)crc);
+    if (hexIn.length() && hexIn != String(crcHex)) {
+      snprintf(buf, sizeof(buf), "ERR crc mismatch calc=%s got=%s", crcHex, hexIn.c_str()); bleReplyRaw(buf);
+      Serial.printf("BLE image crc mismatch calc=%s got=%s\n", crcHex, hexIn.c_str()); Serial.flush();
+      return;
+    }
+    bool ok = false;
+    LittleFS.remove(IMAGE_TMP_PATH);
+    File f = LittleFS.open(IMAGE_TMP_PATH, "w");
+    if (f) {
+      size_t w = f.write(imgBleBuf, IMG_TOTAL);
+      f.close();
+      ok = (w == IMG_TOTAL);
+    }
+    if (ok) {
+      LittleFS.remove(IMAGE_PATH);
+      ok = LittleFS.rename(IMAGE_TMP_PATH, IMAGE_PATH);
+    }
+    if (ok) {
+      File chk = LittleFS.open(IMAGE_PATH, "r");
+      ok = chk && chk.size() == IMG_TOTAL;
+      if (chk) chk.close();
+    }
+    if (!ok) {
+      LittleFS.remove(IMAGE_TMP_PATH);
+      bleReplyRaw("ERR image save failed"); return;
+    }
+    viewMode = 3; saveViewCfg(); forceRedraw = true;   // 与网页上传一致: 切图片页并全刷
+    snprintf(buf, sizeof(buf), "OK image saved %u crc=%s", (unsigned)IMG_TOTAL, crcHex);
+    bleReplyRaw(buf);
+    Serial.printf("BLE image saved %u bytes crc=%s\n", (unsigned)IMG_TOTAL, crcHex); Serial.flush();
     return;
   }
   if (op == "CUSTOM") {
@@ -2243,6 +2316,24 @@ static void bleOnWrite(BLECharacteristic c, const BLEConnInfo &conn)
   if (bleRxBuf.length() > 4096) bleRxBuf = "";
   bleUnlock();
 }
+// 图片数据特征(e8f10004)写入回调: 只把分块 memcpy 进 30KB 缓冲, 不做任何解析/写盘,
+// 避免在 NimBLE 回调任务里长时间阻塞。
+static void bleImgOnWrite(BLECharacteristic c, const BLEConnInfo &conn)
+{
+  size_t len = 0;
+  const uint8_t* p = c.getValue(&len);
+  if (!p || !len) return;
+  bleLock();
+  if (imgBleActive && !imgBleOverflow) {
+    if (imgBlePos + len <= IMG_TOTAL) {
+      memcpy(imgBleBuf + imgBlePos, p, len);
+      imgBlePos += len;
+    } else {
+      imgBleOverflow = true;
+    }
+  }
+  bleUnlock();
+}
 // 在主循环上下文解析并执行已收到的 BLE 命令
 static void bleProcessRx()
 {
@@ -2276,6 +2367,9 @@ static void bleInit()
   bleDevName = makeBleDeviceName();
   BTStatus st = BLE.begin(bleDevName);
   if (!st) { Serial.printf("BLE begin FAILED: %s\n", st.toString()); Serial.flush(); return; }
+  // v2.3: 优先协商 247 字节 ATT MTU(手机 wx.setBLEMTU(247) 发起交换), 图片数据每包可达 244B
+  BTStatus mtuSt = BLE.setMTU(247);
+  Serial.printf("BLE setMTU(247): %s\n", mtuSt ? "ok" : mtuSt.toString()); Serial.flush();
   // 免配对直连: 特征均为开放读写(WriteOpen/ReadOpen), 中心设备不会触发配对/配对码弹窗;
   // 保留原有 SMP 能力声明(仅当对端强制发起配对时才用到, 正常连接不涉及)。
   BLESecurity sec = BLE.getSecurity();
@@ -2286,12 +2380,12 @@ static void bleInit()
   if (!bleServer) { Serial.println("BLE createServer FAILED"); Serial.flush(); return; }
   bleServer.onConnect([](BLEServer s, const BLEConnInfo &conn) {
     bleClientConnected = true;
-    bleLock(); bleRxBuf = ""; bleTxBuf = ""; bleUnlock();
+    bleLock(); bleRxBuf = ""; bleTxBuf = ""; imgBleActive = false; imgBlePos = 0; imgBleOverflow = false; bleUnlock();
     Serial.printf("BLE connected: %s\n", conn.getAddress().toString().c_str()); Serial.flush();
   });
   bleServer.onDisconnect([](BLEServer s, const BLEConnInfo &conn, uint8_t reason) {
     bleClientConnected = false;
-    bleLock(); bleRxBuf = ""; bleTxBuf = ""; bleUnlock();
+    bleLock(); bleRxBuf = ""; bleTxBuf = ""; imgBleActive = false; imgBlePos = 0; imgBleOverflow = false; bleUnlock();
     Serial.printf("BLE disconnected reason=0x%02X\n", reason); Serial.flush();
     s.startAdvertising();
   });
@@ -2300,11 +2394,14 @@ static void bleInit()
   bleRxChr = svc.createCharacteristic(BLE_RX_UUID, BLEProperty::Write, BLE_RX_PERM);
   // Core 4.x 要求 Notify 特征同时声明 Read 属性, 否则 CCCD 校验失败
   bleTxChr = svc.createCharacteristic(BLE_TX_UUID, BLEProperty::Read | BLEProperty::Notify, BLE_TX_PERM);
-  if (!bleRxChr || !bleTxChr) {
-    Serial.printf("BLE createCharacteristic FAILED rx=%d tx=%d\n", (int)(bool)bleRxChr, (int)(bool)bleTxChr);
+  // v2.3 图片数据特征: 同时声明 WriteNR(无响应写, 高速) 与 Write(有响应写), 手机端按能力选用
+  bleImgChr = svc.createCharacteristic(BLE_IMG_UUID, BLEProperty::WriteNR | BLEProperty::Write, BLE_RX_PERM);
+  if (!bleRxChr || !bleTxChr || !bleImgChr) {
+    Serial.printf("BLE createCharacteristic FAILED rx=%d tx=%d img=%d\n", (int)(bool)bleRxChr, (int)(bool)bleTxChr, (int)(bool)bleImgChr);
     Serial.flush(); return;
   }
   bleRxChr.onWrite(bleOnWrite);
+  bleImgChr.onWrite(bleImgOnWrite);
   st = bleServer.start();
   if (!st) { Serial.printf("BLE server start FAILED: %s\n", st.toString()); Serial.flush(); return; }
   BLEAdvertising adv = BLE.getAdvertising();
